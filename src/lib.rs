@@ -35,6 +35,33 @@ pub fn echantillon_sain(x: f32) -> f32 {
     }
 }
 
+/// Fait traiter les nombres sous-normaux comme zéro dans le fil appelant (bits FTZ et DAZ du
+/// registre MXCSR, x86 et x86-64 ; sans effet ailleurs). À appeler au départ de tout fil qui
+/// analyse du son : [`capture`] le fait dans le sien.
+///
+/// Dans le silence, les états des filtres récursifs (biquads de [`kick`]) décroissent jusqu'aux
+/// sous-normaux, 40 fois plus lents : ~50 ms de calcul par seconde de silence au lieu de 1 ms.
+/// Seules changent les valeurs sous 2,2·10⁻³⁰⁸ (1,2·10⁻³⁸ en `f32`), sans effet sur aucune mesure.
+/// Le mot de contrôle est propre au fil : les autres fils de l'application n'en voient rien.
+pub fn sans_sous_normaux() {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    {
+        /// FTZ (bit 15) : un résultat sous-normal devient 0 ; DAZ (bit 6) : une entrée sous-normale
+        /// est lue comme 0.
+        const FTZ_DAZ: u32 = 0x8040;
+        let mut mxcsr = 0u32;
+        // SAFETY : `stmxcsr` écrit 4 octets dans `mxcsr`, `ldmxcsr` les relit ; aucun autre état
+        // touché. Assembleur plutôt que `_mm_getcsr`/`_mm_setcsr`, dépréciés. Le compilateur suppose
+        // l'environnement par défaut : au pire, un calcul plié à la compilation garde un sous-normal
+        // que le processeur aurait mis à 0, sans conséquence ici.
+        unsafe {
+            std::arch::asm!("stmxcsr [{}]", in(reg) &mut mxcsr, options(nostack, preserves_flags));
+            mxcsr |= FTZ_DAZ;
+            std::arch::asm!("ldmxcsr [{}]", in(reg) &mxcsr, options(nostack, preserves_flags, readonly));
+        }
+    }
+}
+
 #[cfg(feature = "capture")]
 pub mod capture;
 pub mod kick;

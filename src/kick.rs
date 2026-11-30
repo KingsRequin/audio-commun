@@ -984,4 +984,45 @@ mod tests {
         a.push_silence(SR as usize);
         assert!(a.bass < 0.05, "basse après silence {}", a.bass);
     }
+
+    /// États (entrées et sorties retenues) de tous les biquads.
+    fn etats_des_filtres(a: &Analyzer) -> Vec<f64> {
+        let bandes = a.bands.iter().flat_map(|b| &b.filters[..b.n]);
+        a.low
+            .iter()
+            .chain(&a.aa1)
+            .chain(&a.aa2)
+            .chain(bandes)
+            .flat_map(|f| [f.x1, f.x2, f.y1, f.y2])
+            .collect()
+    }
+
+    /// Des kicks puis 20 s de silence, dans un fil neuf (le mot de contrôle est propre au fil).
+    fn etats_apres_silence(ftz: bool) -> Vec<f64> {
+        std::thread::spawn(move || {
+            if ftz {
+                crate::sans_sous_normaux();
+            }
+            let mut a = Analyzer::new(SR);
+            a.push(&render(190.0, true));
+            a.push_silence(SR as usize * 20);
+            etats_des_filtres(&a)
+        })
+        .join()
+        .unwrap()
+    }
+
+    /// Dans le silence, les filtres décroissent jusqu'aux sous-normaux (40 fois plus lents) et y
+    /// restent ; avec [`crate::sans_sous_normaux`] (fil de capture), ils tombent à zéro.
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[test]
+    fn filtres_a_zero_dans_le_silence() {
+        let sans = etats_apres_silence(false);
+        assert!(
+            sans.iter().any(|v| v.is_subnormal()),
+            "aucun sous-normal sans FTZ : {sans:?}"
+        );
+        let avec = etats_apres_silence(true);
+        assert!(avec.iter().all(|&v| v == 0.0), "états non nuls : {avec:?}");
+    }
 }

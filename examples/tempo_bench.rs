@@ -129,6 +129,8 @@ fn measure(samples: &[f32], kicks: &[f64]) -> Bilan {
 }
 
 fn main() -> std::io::Result<()> {
+    // Calcul du fil de capture, où tourne l'analyse dans les applications.
+    audio_commun::sans_sous_normaux();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let verbose = args.iter().any(|a| a == "-v");
     let Some(dir) = args.iter().find(|a| *a != "-v").map(Path::new) else {

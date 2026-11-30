@@ -141,6 +141,8 @@ fn median(v: &mut [f64]) -> f64 {
 }
 
 fn main() -> std::io::Result<()> {
+    // Calcul du fil de capture, où tourne l'analyse dans les applications.
+    audio_commun::sans_sous_normaux();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let verbose = args.iter().any(|a| a == "-v");
     let spectre = args.iter().any(|a| a == "--spectre");

@@ -211,13 +211,26 @@ pub fn start_sur(name: &str, sortie: Sortie, sink: impl Sink) -> std::io::Result
 pub fn start_ecoute(name: &str, ecoute: Ecoute, sink: impl Sink) -> std::io::Result<Capture> {
     let stop = Arc::new(AtomicBool::new(false));
     let s = stop.clone();
-    let thread = std::thread::Builder::new()
-        .name(name.into())
-        .spawn(move || run(sink, &ecoute, &s))?;
+    let thread = fil_audio(name, move || run(sink, &ecoute, &s))?;
     Ok(Capture {
         stop,
         thread: Some(thread),
     })
+}
+
+/// Lance un fil nommé qui analysera du son (le `Sink` tourne dedans) : sous-normaux mis à zéro dès
+/// son départ ([`crate::sans_sous_normaux`]), sans quoi les filtres de `kick` coûtent 40 fois plus
+/// dans le silence.
+fn fil_audio<T: Send + 'static>(
+    name: &str,
+    f: impl FnOnce() -> T + Send + 'static,
+) -> std::io::Result<JoinHandle<T>> {
+    std::thread::Builder::new()
+        .name(name.into())
+        .spawn(move || {
+            crate::sans_sous_normaux();
+            f()
+        })
 }
 
 /// Au-delà, l'absence de paquet veut dire que rien n'est joué.
@@ -692,8 +705,8 @@ impl Drop for Mmcss {
 #[cfg(test)]
 mod tests {
     use super::{
-        ecouter_applis, mix_mono, sans_panique, suivi, Capture, Ecoute, EssaiApplis, Sink, Sortie,
-        Suivi, ARRET_MAX,
+        ecouter_applis, fil_audio, mix_mono, sans_panique, suivi, Capture, Ecoute, EssaiApplis,
+        Sink, Sortie, Suivi, ARRET_MAX,
     };
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     use std::sync::Arc;
@@ -817,6 +830,16 @@ mod tests {
         assert!(!essayer(&mut e, Duration::from_millis(200)));
         assert_eq!(DEFINITIFS.load(Ordering::Relaxed), 1);
         assert!(e.prochain.is_none());
+    }
+
+    /// Le fil de capture, où tourne l'analyse, met les sous-normaux à zéro ; un fil ordinaire non.
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[test]
+    fn fil_de_capture_sans_sous_normaux() {
+        use std::hint::black_box;
+        let quart = || black_box(f64::MIN_POSITIVE) / black_box(4.0);
+        assert!(std::thread::spawn(quart).join().unwrap() > 0.0);
+        assert_eq!(fil_audio("essai", quart).unwrap().join().unwrap(), 0.0);
     }
 
     #[test]

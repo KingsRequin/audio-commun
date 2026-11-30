@@ -121,6 +121,23 @@ Chaque échantillon passe maintenant par `echantillon_sain` (0 s'il n'est pas fi
 une seconde (`AudioFeatures::all_finite`) ; `AudioFeatures::quiet` remet aussi à 0 un timbre ou une tonalité non
 finis.
 
+## Silence et nombres sous-normaux (0.7.5)
+
+Quand rien ne joue, la capture injecte des zéros : les filtres récursifs de `kick` (biquads en `f64`) décroissent
+alors jusqu'aux nombres sous-normaux, 40 fois plus lents, et y restent. Le fil de capture passait ainsi ~52 ms de
+calcul par seconde de silence (5 % d'un cœur, dans chaque appli qui écoute). Depuis la 0.7.5, il met les
+sous-normaux à zéro dès son départ (`sans_sous_normaux` : bits FTZ et DAZ du MXCSR, propres au fil ; x86 et
+x86-64). Mesuré sur un i5-12400F, par seconde de silence : `kick` 52 → 1,5 ms, `spectre` complet (60 images/s)
+54 → 2,8 ms ; 1 s de bruit reste à ~3 ms. Un fil qui analyse du son ailleurs que dans le `Sink` d'une capture doit
+appeler `audio_commun::sans_sous_normaux()` lui-même ; `kick_bench` et `tempo_bench` le font.
+
+Sans effet sur la détection : `kick_bench` donne les mêmes lignes, au coup près, avant et après sur MDB, les
+59 sons sans batterie, les morceaux de l'auteur, les variés, les 277 morceaux par style (`--detail` identique)
+et `--spectre` sur MDB et les variés. Comparés avec et sans sur 859 fichiers (mêmes jeux et `synth`) : mêmes
+kicks et caisses claires aux mêmes instants et avec la même force, mêmes compteurs de `spectre` à chaque image ;
+seuls changent des niveaux déjà nuls (sous 10⁻³⁶) et, sur un morceau, le timbre et la tonalité de 7 images
+quasi muettes au bout d'un fondu (1 % d'écart).
+
 ## Tempo des kicks (`pulsation`, 0.2.0)
 
 `Pulsation` déduit le tempo des seuls instants des kicks, pour une application qui n'a pas la FFT
