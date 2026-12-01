@@ -1,6 +1,6 @@
 # audio-commun
 
-Bibliothèque partagée par Prisme, Horizon et Essaim (dépendance git, ou chemin vers un clone voisin). Lire le
+Bibliothèque partagée par Horizon, Essaim, Pado (qui contient Prisme depuis le 2026-11-30) et le fond Rust de SharkApp (dépendance git par tag). Lire le
 README. Consignes propres à un poste : `CLAUDE.local.md` (non suivi).
 
 - Vérification : `cargo test --release`, `cargo clippy --all-targets -- -D warnings`,
@@ -19,7 +19,7 @@ README. Consignes propres à un poste : `CLAUDE.local.md` (non suivi).
   Un changement se mesure style par style (`--detail` du banc et de `kick_modele.py valider`, morceaux nommés
   `<style>__<titre>`, tableau « Par style » du README) et à plusieurs volumes d'écoute ; un gain sur quelques
   styles payé par une perte ailleurs n'en est pas un.
-- `spectre` est réglé pour les LED de Prisme : ne pas changer son comportement sans relancer sa sonde
-  (`--example audio_probe -- 15` dans Prisme). Ses kicks et caisses claires sont ceux de `kick`
+- `spectre` est réglé pour les LED de Prisme (dans Pado) : ne pas changer son comportement sans relancer sa sonde
+  (`cargo run -p prisme-sensing --example audio_probe -- 15` dans Pado). Ses kicks et caisses claires sont ceux de `kick`
   (`kick_bench --spectre` les juge) ; ses temps se mesurent avec `--example tempo_bench` (README, « Kick,
   caisse claire et temps de `spectre` »).
