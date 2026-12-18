@@ -28,8 +28,8 @@ pub struct AudioFeatures {
     pub mid: f32,
     pub treble: f32,
     /// Enveloppes d'attaque : sautent à la force de l'attaque (0,4 à 1) puis retombent en
-    /// ~0,1 s. Grosse caisse et caisse claire / claps : détecteur appris ([`crate::kick`]) ;
-    /// charleston : flux spectral au-dessus de 8 kHz.
+    /// ~0,1 s. Grosse caisse, caisse claire / claps et charleston : détecteur appris
+    /// ([`crate::kick`]).
     pub kick: f32,
     pub snare: f32,
     pub hihat: f32,

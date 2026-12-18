@@ -1,5 +1,5 @@
-//! Analyse du son : kick (grosse caisse), caisse claire, niveau de basse et hauteur de la note
-//! de basse.
+//! Analyse du son : kick (grosse caisse), caisse claire, charleston, niveau de basse et hauteur
+//! de la note de basse.
 //!
 //! Méthode (voir README, section « Kick ») :
 //! - kick : le son est découpé en 10 bandes (sous 50 Hz, 50–90, 90–140, 140–200, 200–450,
@@ -25,7 +25,11 @@
 //!   creuser, à cause du sidechain) ; un détecteur de sub y est en retard et confond la basse.
 //! - caisse claire (et claps) : mêmes candidats, mêmes mesures, même contexte, trois réseaux à
 //!   elle, mêmes seuils qu'un kick à sensibilité 5 ; une attaque peut être à la fois un kick et
-//!   une caisse claire (frappés ensemble).
+//!   une caisse claire (frappés ensemble). Quand aucun coup n'a été reconnu depuis 4 s (intro au
+//!   piano, passage calme), la première caisse claire doit être franche (0.8.0).
+//! - charleston : de même (0.8.0), appris après les deux autres sans toucher à leur contexte ni à
+//!   leurs réseaux. Le contexte distingue un charleston d'une attaque de piano, d'une consonne ou
+//!   d'un archet, qui ont aussi des aigus.
 //! - basse : niveau du grave en dB, rapporté au pic récent du morceau (plage fixe de 20 dB).
 //! - hauteur : autocorrélation du grave sous-échantillonné à ~1 kHz, entre 25 et 83 Hz.
 //!
@@ -68,8 +72,8 @@ const Q6: [f64; 3] = [0.5176380902050415, std::f64::consts::FRAC_1_SQRT_2, 1.931
 /// Coupure de ces passe-bas, en part de la cadence d'arrivée.
 const AA1: f64 = 0.40;
 const AA2: f64 = 0.37;
-/// Écart minimal entre deux caisses claires (s), mesuré entre leurs attaques : un roulement de
-/// 20 coups par seconde passe.
+/// Écart minimal entre deux caisses claires ou deux charlestons (s), mesuré entre leurs attaques :
+/// un roulement de 20 coups par seconde passe.
 const SNARE_GAP_S: f64 = 0.05;
 /// Pas (5 ms) entre l'attaque et chaque décision.
 const STAGES: [usize; 3] = [2, 4, 6];
@@ -80,7 +84,13 @@ const STAGE_LOGIT: [f64; 3] = [1.386, 0.847, 0.0];
 const SENS_STEP: f64 = 0.25;
 /// Sans kick depuis `QUIET_S`, le premier doit être franc : seuils relevés de `QUIET_RAISE`
 /// (logit). Écarte une voix grave ou une basse en intro, une caisse claire seule dans une montée ;
-/// mesuré sur le banc : 70 % de faux kicks d'intro en moins, F1 inchangé (−0,003).
+/// mesuré sur le banc : 70 % de faux kicks d'intro en moins, F1 inchangé (−0,003). La caisse claire
+/// se relève de même quand aucun coup (kick, caisse claire, charleston) n'a été reconnu depuis
+/// `QUIET_S` (0.8.0) : 20 % de fausses caisses claires en moins dans les passages calmes et sur les
+/// sons sans batterie, F1 −0,000 à −0,003 (ballades de jazz −0,06, aux balais rarement reconnus).
+/// Relevée dès `QUIET_S` sans caisse claire, elle en écartait deux fois plus, mais coûtait jusqu'à
+/// −0,15 en jazz et −0,09 en salsa, où les coups reconnus sont rares. Pas pour le charleston, qui
+/// ouvre souvent seul un morceau.
 const QUIET_S: f64 = 4.0;
 const QUIET_RAISE: f64 = 1.5;
 /// Fenêtre (en pas) où l'on cherche le niveau d'avant l'attaque : de `p - PRE` à `p - 2`.
@@ -247,14 +257,17 @@ struct Pending {
     stage: usize,
 }
 
-/// Ce que reconnaît un détecteur.
+/// Ce que reconnaît un détecteur (indice dans `Analyzer::juges`).
 #[derive(Clone, Copy, PartialEq)]
 enum Coup {
     Kick,
     Caisse,
+    Charleston,
 }
 
-/// Un détecteur (kick ou caisse claire) : ses candidats en attente de décision.
+const COUPS: [Coup; 3] = [Coup::Kick, Coup::Caisse, Coup::Charleston];
+
+/// Un détecteur (kick, caisse claire ou charleston) : ses candidats en attente de décision.
 struct Juge {
     coup: Coup,
     pending: Vec<Pending>,
@@ -379,8 +392,8 @@ pub struct Analyzer {
     peak: [f64; 5],
     sub_slow: f64,
     sub_exc_pk: f64,
-    kick: Juge,
-    snare: Juge,
+    /// Un détecteur par [`Coup`], dans l'ordre de `COUPS`.
+    juges: [Juge; 3],
     /// État du contexte (GRU), et nombre de pas de silence de suite.
     state: [f32; m::G],
     silent_hops: u32,
@@ -393,10 +406,13 @@ pub struct Analyzer {
     pub kicks: u32,
     /// Nombre total de caisses claires (et claps) détectées.
     pub caisses: u32,
-    /// Force du dernier kick et de la dernière caisse claire, de 0,4 à 1 : l'assurance du réseau
-    /// qui l'a reconnu (un coup franc vaut 1, un coup tout juste retenu 0,4).
+    /// Nombre total de charlestons détectés.
+    pub charlestons: u32,
+    /// Force du dernier kick, de la dernière caisse claire et du dernier charleston, de 0,4 à 1 :
+    /// l'assurance du réseau qui l'a reconnu (un coup franc vaut 1, un coup tout juste retenu 0,4).
     pub kick_force: f32,
     pub caisse_force: f32,
+    pub charleston_force: f32,
     // basse
     peak_db: f64,
     bass_target: f64,
@@ -440,8 +456,7 @@ impl Analyzer {
             peak: START_PEAK,
             sub_slow: 0.0,
             sub_exc_pk: START_SUB_EXC_PK,
-            kick: Juge::new(Coup::Kick),
-            snare: Juge::new(Coup::Caisse),
+            juges: COUPS.map(Juge::new),
             state: [0.0; m::G],
             silent_hops: 0,
             min_gap_s: 0.1,
@@ -449,8 +464,10 @@ impl Analyzer {
             sensitivity: 5.0,
             kicks: 0,
             caisses: 0,
+            charlestons: 0,
             kick_force: 0.0,
             caisse_force: 0.0,
+            charleston_force: 0.0,
             peak_db: -60.0,
             bass_target: 0.0,
             bass: 0.0,
@@ -605,24 +622,32 @@ impl Analyzer {
             let p = i - 1;
             let (a, prev) = (self.frame(p), self.frame(p - 1));
             if a.flux > prev.flux && a.flux >= f.flux && a.flux >= 0.15 * prev.flux_pk && a.tot > a.floor - 10.0 {
-                self.kick.pending.push(Pending { hop: p, stage: 0 });
-                self.snare.pending.push(Pending { hop: p, stage: 0 });
+                for juge in &mut self.juges {
+                    juge.pending.push(Pending { hop: p, stage: 0 });
+                }
             }
         }
-        let mut juge = std::mem::replace(&mut self.kick, Juge::new(Coup::Kick));
-        let kick = self.decide(&mut juge, i);
-        self.kick = juge;
-        if let Some(logit) = kick {
-            self.kicks = self.kicks.wrapping_add(1);
-            self.kick_force = force(logit);
-            self.last_kick = self.t;
-        }
-        let mut juge = std::mem::replace(&mut self.snare, Juge::new(Coup::Caisse));
-        let caisse = self.decide(&mut juge, i);
-        self.snare = juge;
-        if let Some(logit) = caisse {
-            self.caisses = self.caisses.wrapping_add(1);
-            self.caisse_force = force(logit);
+        for (k, coup) in COUPS.into_iter().enumerate() {
+            // sorti le temps de la décision, qui lit le reste de l'analyse
+            let mut juge = std::mem::replace(&mut self.juges[k], Juge::new(coup));
+            let found = self.decide(&mut juge, i);
+            self.juges[k] = juge;
+            let Some(logit) = found else { continue };
+            match coup {
+                Coup::Kick => {
+                    self.kicks = self.kicks.wrapping_add(1);
+                    self.kick_force = force(logit);
+                    self.last_kick = self.t;
+                }
+                Coup::Caisse => {
+                    self.caisses = self.caisses.wrapping_add(1);
+                    self.caisse_force = force(logit);
+                }
+                Coup::Charleston => {
+                    self.charlestons = self.charlestons.wrapping_add(1);
+                    self.charleston_force = force(logit);
+                }
+            }
         }
     }
 
@@ -634,7 +659,7 @@ impl Analyzer {
         let kick = juge.coup == Coup::Kick;
         // La sensibilité règle le dernier seuil du kick (combien de kicks) ; les décisions
         // précoces gardent le leur (à quel point il faut être sûr pour ne pas attendre), jamais
-        // plus bas. La caisse claire garde les seuils d'un kick à sensibilité 5.
+        // plus bas. La caisse claire et le charleston gardent les seuils d'un kick à sensibilité 5.
         let shift = if kick { (5.0 - self.sensitivity.clamp(1.0, 10.0) as f64) * SENS_STEP } else { 0.0 };
         let gap = if kick { self.min_gap_s.max(0.05) } else { SNARE_GAP_S };
         let mut found = None;
@@ -647,7 +672,13 @@ impl Analyzer {
             }
             let attack = p as f64 * self.dt;
             let since = attack - juge.last_attack;
-            let quiet = if kick && since > QUIET_S { QUIET_RAISE } else { 0.0 };
+            // le kick se relève sans kick depuis QUIET_S ; la caisse claire, sans aucun coup
+            let calme = match juge.coup {
+                Coup::Kick => since,
+                Coup::Caisse => attack - self.juges.iter().map(|j| j.last_attack).fold(juge.last_attack, f64::max),
+                Coup::Charleston => 0.0,
+            };
+            let quiet = if calme > QUIET_S { QUIET_RAISE } else { 0.0 };
             let last = STAGE_LOGIT[STAGES.len() - 1] + shift;
             let thr = if stage + 1 == STAGES.len() { last } else { STAGE_LOGIT[stage].max(last) } + quiet;
             let score = if since > gap { self.score(juge.coup, p, STAGES[stage]) } else { f64::MIN };
@@ -675,6 +706,9 @@ impl Analyzer {
             (Coup::Caisse, 2) => m::CAISSE2.logit(&x, h),
             (Coup::Caisse, 4) => m::CAISSE4.logit(&x, h),
             (Coup::Caisse, _) => m::CAISSE6.logit(&x, h),
+            (Coup::Charleston, 2) => m::CHARLESTON2.logit(&x, h),
+            (Coup::Charleston, 4) => m::CHARLESTON4.logit(&x, h),
+            (Coup::Charleston, _) => m::CHARLESTON6.logit(&x, h),
         }
     }
 
@@ -829,6 +863,70 @@ mod tests {
             .collect()
     }
 
+    /// 8 s à 120 BPM d'un charleston de boîte à rythmes (bruit dérivé, donc aigu, qui s'éteint en
+    /// ~20 ms) en doubles croches, avec un kick sur chaque temps et une basse tenue.
+    fn render_hats() -> Vec<f32> {
+        let n = SR as usize * 8;
+        let mut rng = Rng(3);
+        let (mut prev, mut ph) = (0.0f64, 0.0f64);
+        (0..n)
+            .map(|i| {
+                let t = i as f64 / SR as f64;
+                let noise = rng.next();
+                let hiss = noise - prev;
+                prev = noise;
+                let th = t % 0.125;
+                let mut v = rng.next() * 0.003 + hiss * 0.12 * (-th * 90.0).exp();
+                let beat = t % 0.5;
+                if beat < 0.25 {
+                    let phase = 50.0 * beat + 60.0 * (1.0 - (-beat * 30.0).exp()) / 30.0;
+                    v += (std::f64::consts::TAU * phase).sin() * 0.9 * (-beat * 12.0).exp();
+                }
+                ph += std::f64::consts::TAU * [55.0, 41.0][(t / 2.0) as usize % 2] / SR as f64;
+                v + ph.sin() * 0.2
+            })
+            .map(|v| v as f32)
+            .collect()
+    }
+
+    /// Intro sans batterie : piano (notes de 8 partiels qui s'éteignent, un bruit de marteau bref à
+    /// l'attaque) toutes les 0,3 à 0,9 s, sur une basse tenue qui change de note toutes les 2 s.
+    fn render_piano() -> Vec<f32> {
+        let n = SR as usize * 12;
+        let mut rng = Rng(11);
+        let scale = [261.6, 293.7, 329.6, 349.2, 392.0, 440.0, 493.9, 523.3, 587.3, 659.3];
+        let mut notes = Vec::new(); // (début en échantillons, fréquence)
+        let mut t = 0.2;
+        while t < 11.5 {
+            notes.push(((t * SR as f64) as usize, scale[(rng.next().abs() * 9.99) as usize]));
+            t += 0.3 + 0.6 * rng.next().abs();
+        }
+        let mut sig = vec![0.0f64; n];
+        for &(start, f) in &notes {
+            for (j, v) in sig[start..].iter_mut().enumerate().take(SR as usize * 3) {
+                let tn = j as f64 / SR as f64;
+                let attack = (tn / 0.003).min(1.0);
+                let mut s = 0.0;
+                for k in 1..=8 {
+                    let k = k as f64;
+                    s += (std::f64::consts::TAU * f * k * tn).sin() / k * (-tn * (0.8 + 0.6 * k)).exp();
+                }
+                if j < SR as usize / 250 {
+                    s += rng.next() * 0.3 * (-tn * 800.0).exp();
+                }
+                *v += 0.12 * attack * s;
+            }
+        }
+        let mut ph = 0.0f64;
+        for (i, v) in sig.iter_mut().enumerate() {
+            let t = i as f64 / SR as f64;
+            let tn = t % 2.0;
+            ph += std::f64::consts::TAU * [55.0, 41.2, 49.0, 61.7][(t / 2.0) as usize % 4] / SR as f64;
+            *v += ph.sin() * 0.3 * (tn / 0.08).min(1.0) * (-tn * 0.4).exp();
+        }
+        sig.into_iter().map(|v| v as f32).collect()
+    }
+
     /// Kicks longs et « vibrants » (type 808) : sinus grave qui descend lentement, avec une
     /// ondulation d'amplitude, un par temps à 120 BPM pendant 6 s, sur fond de charleston.
     fn render_long_kicks(wobble_hz: f64) -> Vec<f32> {
@@ -905,6 +1003,30 @@ mod tests {
             let hits = times(&render_long_kicks(wobble), 5.0, |a| a.caisses);
             assert!(hits.len() <= 1, "ondulation {wobble} Hz : caisses claires {hits:?}");
         }
+    }
+
+    #[test]
+    fn charlestons_trouves_en_doubles_croches() {
+        // 64 charlestons (toutes les 125 ms) ; la première seconde, le contexte se forme
+        let hits: Vec<f64> = times(&render_hats(), 5.0, |a| a.charlestons).into_iter().filter(|&t| t >= 1.0).collect();
+        let expected: Vec<f64> = (8..64).map(|k| k as f64 * 0.125).collect();
+        let found = expected.iter().filter(|&&k| hits.iter().any(|&h| h >= k && h < k + 0.06)).count();
+        assert!(found >= expected.len() * 9 / 10, "{found}/{} charlestons ({hits:?})", expected.len());
+        assert!(hits.len() <= found + 2, "charlestons en trop ({hits:?})");
+    }
+
+    /// Le défaut signalé en 0.7.5 : une intro au piano sur une basse donnait près de trois
+    /// charlestons par seconde (flux des aigus de `spectre`) et, ici, deux caisses claires en 12 s
+    /// (aucun coup depuis 4 s : la caisse claire doit maintenant être franche).
+    #[test]
+    fn piano_et_basse_ne_donnent_aucun_coup() {
+        let sig = render_piano();
+        let hats = times(&sig, 5.0, |a| a.charlestons);
+        let snares = times(&sig, 5.0, |a| a.caisses);
+        let kicks = kick_times(&sig, 5.0);
+        assert!(hats.len() <= 1, "charlestons {hats:?}");
+        assert!(snares.is_empty(), "caisses claires {snares:?}");
+        assert!(kicks.is_empty(), "kicks {kicks:?}");
     }
 
     #[test]

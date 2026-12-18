@@ -3,12 +3,12 @@
 //!
 //! - **grande FFT** (~85 ms, Hamming, compensation de pente « bruit rose plat ») → banc de
 //!   filtres mel → bandes, graves / médiums / aigus, centroïde spectral, chromagramme ;
-//! - **petite FFT** (~21 ms) → flux spectral net dans le temps : charleston et signal
-//!   d'attaques du suivi de tempo, renforcé par la montée des graves de la grande FFT (seule
-//!   assez fine sous 120 Hz) ;
-//! - grosse caisse et caisse claire : le détecteur appris de [`crate::kick`], qui tourne sur
-//!   les mêmes échantillons (un flux spectral par plage de fréquences annonçait six fois plus
-//!   de faux coups, voir le README) ; ses kicks recalent aussi la grille du tempo ;
+//! - **petite FFT** (~21 ms) → flux spectral net dans le temps : signal d'attaques du suivi de
+//!   tempo, renforcé par la montée des graves de la grande FFT (seule assez fine sous 120 Hz) ;
+//! - grosse caisse, caisse claire et charleston : le détecteur appris de [`crate::kick`], qui
+//!   tourne sur les mêmes échantillons (un flux spectral par plage de fréquences annonçait six
+//!   fois plus de faux coups, et un charleston à chaque attaque de piano : voir le README) ; ses
+//!   kicks recalent aussi la grille du tempo ;
 //! - niveaux **normalisés par canal** : chaque bande est jugée par rapport à sa propre
 //!   habitude (moyenne glissante en dB) et à son plafond récent, bornés par le niveau global
 //!   pour ne pas amplifier une bande presque vide. Une bande stable reste discrète, ses
@@ -19,7 +19,7 @@
 use super::onset;
 use super::tempo;
 
-use onset::{Flux, Onset};
+use onset::Flux;
 use super::AudioFeatures;
 use realfft::num_complex::Complex;
 use realfft::{RealFftPlanner, RealToComplex};
@@ -36,9 +36,8 @@ mod tuning {
     pub const F_MAX: f32 = 16_000.0;
     pub const BASS_MAX: f32 = 150.0;
     pub const TREBLE_MIN: f32 = 4_000.0;
-    /// Plages des attaques.
+    /// Plages des attaques (signal du tempo).
     pub const KICK: (f32, f32) = (40.0, 120.0);
-    pub const HIHAT: (f32, f32) = (8_000.0, 16_000.0);
     pub const OSS_MAX: f32 = 8_000.0;
     pub const OSS_KICK_WEIGHT: f32 = 2.0;
     /// Poids d'une grosse caisse reconnue (× sa force) dans le signal du tempo. Mesuré au banc
@@ -352,13 +351,12 @@ pub struct Analyzer {
     silent: bool,
     /// Montée des graves : renfort du signal d'attaques du tempo.
     kick_flux: Flux,
-    hihat_flux: Flux,
     oss_flux: Flux,
-    /// Grosse caisse et caisse claire (détecteur appris), et leurs enveloppes.
+    /// Grosse caisse, caisse claire et charleston (détecteur appris), et leurs enveloppes.
     drums: crate::kick::Analyzer,
     kick: Hits,
     snare: Hits,
-    hihat: Onset,
+    hihat: Hits,
     tempo: Tempo,
     beats: u32,
     loud_short: f32,
@@ -432,16 +430,14 @@ impl Analyzer {
             })
             .collect();
         let dt = 1.0 / rate.max(1.0);
-        let hihat_hi = HIHAT.1.min(f_max);
         let channels = bands + EXTRA;
         Self {
             dt,
             ring: vec![0.0; n],
             pos: 0,
             // Graves : compression faible, seules les hausses franches comptent (pas les fuites
-            // d'une attaque d'aigus). Aigus : forte, ils sont faibles dans un mix.
+            // d'une attaque d'aigus). Toutes bandes : forte, les aigus sont faibles dans un mix.
             kick_flux: Flux::new(big.bins(KICK), 10.0),
-            hihat_flux: Flux::new(small.bins((HIHAT.0.min(hihat_hi * 0.6), hihat_hi)), 100.0),
             oss_flux: Flux::new(small.bins((F_MIN, OSS_MAX.min(f_max))), 100.0),
             centroid_bins: big.bins(CENTROID),
             chroma_bins,
@@ -463,7 +459,7 @@ impl Analyzer {
             drums: crate::kick::Analyzer::new(sample_rate),
             kick: Hits::new(dt, 0.14),
             snare: Hits::new(dt, 0.10),
-            hihat: Onset::new(dt, 0.75, 2.0, 0.05, 0.06, 0.06),
+            hihat: Hits::new(dt, 0.06),
             tempo: Tempo::new(rate),
             beats: 0,
             loud_short: FLOOR_DB,
@@ -548,13 +544,11 @@ impl Analyzer {
             }
             .max(GAIN_FLOOR);
         }
-        let dt = self.dt;
         let gain = self.gain;
         let kick_flux = self.kick_flux.update(&self.big.power, gain, silent);
         let kick = self.kick.update(self.drums.kicks, self.drums.kick_force);
         self.snare.update(self.drums.caisses, self.drums.caisse_force);
-        let hihat_flux = self.hihat_flux.update(&self.small.power, gain, silent);
-        self.hihat.update(hihat_flux, dt, silent);
+        self.hihat.update(self.drums.charlestons, self.drums.charleston_force);
         // Signal du tempo : flux global + graves renforcés (sinon les charlestons, plus
         // nombreux, poussent vers la croche plutôt que vers le temps) + une impulsion à chaque
         // grosse caisse reconnue, qui cale le peigne de la phase sur les vrais kicks.
@@ -582,7 +576,7 @@ impl Analyzer {
         out.hihat = self.hihat.envelope;
         out.kicks = self.drums.kicks;
         out.snares = self.drums.caisses;
-        out.hihats = self.hihat.count_total;
+        out.hihats = self.drums.charlestons;
         out.beats = self.beats;
         out.bpm = self.tempo.bpm();
         out.beat_phase = self.tempo.phase();
@@ -856,25 +850,22 @@ mod tests {
         assert!(late.len() >= 11, "{late:?}");
     }
 
+    /// Charleston de boîte à rythmes (bruit dérivé, donc aigu, qui s'éteint en ~15 ms) en croches,
+    /// un kick sur chaque temps : `spectre` annonce les charlestons du détecteur appris, et aucune
+    /// grosse caisse de plus. Jusqu'à la 0.7.5, ce test jouait des salves de bruit seules sur un son
+    /// tenu ; sans musique autour, rien ne les distingue d'un crépitement, que le détecteur appris
+    /// écarte (voir le README, « Charleston »).
     #[test]
-    fn charleston_detecte_dans_les_aigus() {
-        // Bruit pseudo-aléatoire filtré grossièrement (dérivée) en salves de 30 ms toutes les 0,25 s.
-        let (o, _, _) = run(3.0, |t| {
-            let burst = (t % 0.25) < 0.03;
+    fn charleston_detecte_sur_une_boite_a_rythmes() {
+        let bruit = |i: u32| ((i.wrapping_mul(1_103_515_245).wrapping_add(12_345) >> 8) & 0xffff) as f32 / 32_768.0 - 1.0;
+        let (o, kicks, _) = run(6.0, |t| {
             let i = (t * SR as f32) as u32;
-            let n = ((i.wrapping_mul(1_103_515_245).wrapping_add(12_345) >> 8) & 0xffff) as f32
-                / 32_768.0
-                - 1.0;
-            let m = (((i + 1).wrapping_mul(1_103_515_245).wrapping_add(12_345) >> 8) & 0xffff)
-                as f32
-                / 32_768.0
-                - 1.0;
-            let hiss = if burst { 0.3 * (n - m) } else { 0.0 };
-            hiss + 0.05 * (2.0 * PI * 110.0 * t).sin()
+            let hiss = 0.3 * (bruit(i) - bruit(i + 1)) * (-(t % 0.25) / 0.015).exp();
+            hiss + kick(t, 0.5) + 0.05 * (2.0 * PI * 110.0 * t).sin()
         });
-        assert!(o.hihats >= 8, "charleston : {}", o.hihats);
-        // La toute première salve, avant que le seuil ait un historique, peut passer.
-        assert!(o.kicks <= 1, "grosses caisses dans des aigus : {}", o.kicks);
+        // 24 charlestons et 12 kicks ; la première seconde, le contexte se forme
+        assert!((20..=25).contains(&o.hihats), "charlestons : {}", o.hihats);
+        assert!((11..=13).contains(&kicks.len()), "kicks : {kicks:?}");
     }
 
     #[test]

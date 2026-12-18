@@ -1,17 +1,23 @@
-"""Apprentissage des détecteurs de kick et de caisse claire (`src/kick.rs`) : écrit `src/kick_modele.rs`.
+"""Apprentissage des détecteurs de kick, de caisse claire et de charleston (`src/kick.rs`) : écrit
+`src/kick_modele.rs`.
 
-Données : dossiers de `<nom>.f32` (mono, f32, 48 kHz) + `<nom>.kicks` et `<nom>.caisses` (instants
-des vrais kicks et des vraies caisses claires ; un morceau sans `.caisses` ne sert qu'au kick) et,
-facultatifs, `<nom>.kicks_doute` et `<nom>.caisses_doute` (instants où la référence est incertaine :
-ni coup ni non-coup, ignorés à l'apprentissage comme à l'évaluation). Préparés par `kick_bench.py`
-(MDB Drums, morceaux transcrits par ADTOF), `kick_remix.py` (batterie refaite, instants exacts) ou
-par ce script :
+Données : dossiers de `<nom>.f32` (mono, f32, 48 kHz) + `<nom>.kicks`, `<nom>.caisses` et
+`<nom>.charlestons` (instants des vrais coups ; un morceau sans `.caisses` ou sans `.charlestons` ne
+sert pas à ce détecteur-là ; un fichier vide dit qu'il n'y en a aucun) et, facultatifs,
+`<nom>.kicks_doute`, `<nom>.caisses_doute` et `<nom>.charlestons_doute` (instants où la référence est
+incertaine : ni coup ni non-coup, ignorés à l'apprentissage comme à l'évaluation). Préparés par
+`kick_bench.py` (MDB Drums, morceaux transcrits par ADTOF, et leur charleston), `kick_remix.py`
+(batterie refaite, instants exacts) ou par ce script :
 
     python kick_modele.py synth <sortie> [n=300]           boîte à rythmes synthétique, étiquettes exactes
     python kick_modele.py variantes <dossier MDB> <sortie>  4 remixages de chaque morceau de MDB (pistes séparées)
-    python kick_modele.py valider <dossier>... [--leger <dossier>...] [--essai <dossier>...] [--reprise <fichier>] [--detail <fichier.tsv>]
-    python kick_modele.py apprendre <kick_modele.rs> <dossier>... [--leger <dossier>...]
+    python kick_modele.py valider <dossier>... [--leger <dossier>...] [--essai <dossier>...] [--reprise <fichier>] [--detail <fichier.tsv>] [--fige <kick_modele.rs>]
+    python kick_modele.py apprendre <kick_modele.rs> <dossier>... [--leger <dossier>...] [--fige <kick_modele.rs>]
     python kick_modele.py detecter <kick_modele.rs> <morceau.f32>   coups trouvés par le modèle écrit (calcul en Python)
+
+`--fige <kick_modele.rs>` garde le contexte (GRU) et les détecteurs déjà appris dans ce fichier, et
+n'apprend que ceux qui n'y sont pas : un détecteur ajouté (le charleston en 0.8.0) ne change pas les
+coups des autres, à l'identique. Sans `--fige`, tout est réappris ensemble.
 
 `dossier[@poids[/poids_caisse]]` : chaque morceau du dossier pèse `poids` (1 par défaut ; 0,25 après
 `--leger`) d'un vrai morceau, `poids_caisse` (par défaut le même) pour la caisse claire. Les dossiers
@@ -74,11 +80,13 @@ G = 48  # taille du GRU
 EPOCHS, STEPS, BATCH, SEG = 400, 24, 48, 3000  # apprentissage : 400 × 24 lots de 48 extraits de 15 s (au-delà, plus de gain)
 LIGHT = 0.25
 THRESHOLDS = [0.8, 0.7, 0.5]  # à sensibilité 5 (= STAGE_LOGIT en Rust) ; les mêmes pour la caisse claire
-GAP = 0.1  # kick ; caisse claire : SNARE_GAP
+GAP = 0.1  # kick ; caisse claire et charleston : SNARE_GAP
 SNARE_GAP = 0.05
-QUIET_S, QUIET_RAISE = 4.0, 1.5  # sans kick depuis 4 s, seuils relevés (logit) ; kick seulement
+QUIET_S, QUIET_RAISE = 4.0, 1.5  # seuils relevés (logit) : kick sans kick depuis 4 s, caisse claire sans aucun coup
 TOL = 0.025  # un candidat à ±25 ms d'un coup de référence est positif
-KINDS = {"kick": ".kicks", "caisse": ".caisses"}
+KINDS = {"kick": ".kicks", "caisse": ".caisses", "charleston": ".charlestons"}
+# Nom des réseaux dans `kick_modele.rs` et nom du détecteur dans ses commentaires.
+RUST = {"kick": ("KICK", "Kick"), "caisse": ("CAISSE", "Caisse claire"), "charleston": ("CHARLESTON", "Charleston")}
 
 
 # --- mesures (identiques au Rust) ------------------------------------------------------------
@@ -307,8 +315,15 @@ def build(nin, nx, norm):
     return Model()
 
 
-def train(C, weights, seed=0):
-    """weights : {indice de morceau: (poids kick, poids caisse)} des morceaux d'apprentissage."""
+def learned(fige):
+    """Détecteurs à apprendre : tous, ou ceux qui manquent au modèle figé."""
+    return [k for k in KINDS if fige is None or f"{RUST[k][0]}{STAGES[0]}" not in fige]
+
+
+def train(C, weights, seed=0, fige=None):
+    """weights : {indice de morceau: (poids kick, poids caisse)} des morceaux d'apprentissage (le
+    charleston pèse comme le kick). fige : poids lus par `read_rust` ; leur GRU est repris tel quel
+    et seuls les détecteurs qu'ils n'ont pas sont appris."""
     import torch
 
     dev = C.dev
@@ -316,8 +331,12 @@ def train(C, weights, seed=0):
     rng = np.random.default_rng(seed)
     ids = np.array(sorted(weights))
     wk, ws = np.array([weights[i][0] for i in ids]), np.array([weights[i][1] for i in ids])
-    wtab = torch.ones(len(C.tracks), 2, device=dev)
-    wtab[torch.tensor(ids, device=dev), 1] = torch.tensor(ws / wk, dtype=torch.float32, device=dev)
+    wtab = torch.ones(len(C.tracks), len(KINDS), device=dev)
+    wtab[torch.tensor(ids, device=dev), list(KINDS).index("caisse")] = torch.tensor(ws / wk, dtype=torch.float32, device=dev)
+    learn = learned(fige)
+    for ki, kind in enumerate(KINDS):
+        if kind not in learn:
+            wtab[:, ki] = 0
     ctab = torch.tensor(C.ct, device=dev)
     sub = np.flatnonzero(np.isin(C.ct, ids))
     sub = np.sort(sub[np.random.default_rng(0).permutation(len(sub))[:400000]])
@@ -328,7 +347,16 @@ def train(C, weights, seed=0):
         X = np.clip(X, lo, hi)
         norm.append((lo, hi, X.mean(0), X.std(0) + 1e-6))
     model = build(C.fin.shape[1], [x.shape[1] for x in C.cx], norm).to(dev)
-    opt = torch.optim.AdamW(model.parameters(), lr=3e-3, weight_decay=1e-4)
+    params = list(model.parameters())
+    if fige is not None:
+        g = fige["GRU"]
+        assert g["wh"].shape == (3 * G, G) and g["wi"].shape == (3 * G, C.fin.shape[1]), "modèle figé d'une autre forme"
+        with torch.no_grad():
+            for name, key in (("weight_ih_l0", "wi"), ("weight_hh_l0", "wh"), ("bias_ih_l0", "bi"), ("bias_hh_l0", "bh")):
+                getattr(model.gru, name).copy_(torch.tensor(g[key], dtype=torch.float32))
+        model.gru.requires_grad_(False)
+        params = [p for si in range(len(STAGES)) for ki, k in enumerate(KINDS) if k in learn for p in model.heads[si][ki].parameters()]
+    opt = torch.optim.AdamW(params, lr=3e-3, weight_decay=1e-4)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, 4e-3, total_steps=EPOCHS * STEPS)
     off, ns = np.array([C.tracks[i]["off"] for i in ids]), np.array([C.tracks[i]["n"] for i in ids])
     prob = wk / wk.sum()  # chaque morceau pèse son poids, quelle que soit sa longueur
@@ -339,7 +367,8 @@ def train(C, weights, seed=0):
         a = (rng.random(BATCH) * np.maximum(1, ns[j] - SEG)).astype(np.int64)
         g0, g1 = off[j] + a, off[j] + np.minimum(a + SEG, ns[j])
         idx = np.minimum(g0[:, None] + ar[None, :], (g1 - 1)[:, None])
-        h = model.states(C.fin[idx].to(dev).float())
+        with torch.set_grad_enabled(fige is None):
+            h = model.states(C.fin[idx].to(dev).float())
         lo, hi = np.searchsorted(C.cp_np, g0 + PRE + 1), np.searchsorted(C.cp_np, g1 - STAGES[-1] - 1)
         ci = np.concatenate([np.arange(l, max(l, u)) for l, u in zip(lo, hi)])
         bi = gpu(np.concatenate([np.full(max(0, u - l), b) for b, (l, u) in enumerate(zip(lo, hi))]))
@@ -351,7 +380,7 @@ def train(C, weights, seed=0):
             loss = loss + (l * w).sum() / w.sum().clamp(min=1)
         opt.zero_grad()
         loss.backward()
-        torch.nn.utils.clip_grad_norm_(model.parameters(), 2.0)
+        torch.nn.utils.clip_grad_norm_(params, 2.0)
         opt.step()
         sched.step()
     return model.eval()
@@ -369,29 +398,41 @@ def predict(model, C, i):
         return torch.stack([model.out(si, h[p + s], C.cx[si][ci].to(C.dev).float()) for si, s in enumerate(STAGES)], 1).cpu().numpy()
 
 
-def decisions(p, scores, kind):
-    """Instants des coups annoncés ; scores : (candidats, étapes). Comme `decide` en Rust, chaque
-    étape d'un candidat est jugée à son pas (attaque + étape), dans l'ordre du temps et, au même
-    pas, le candidat le plus ancien d'abord : la décision à 10 ms d'une attaque peut précéder celle
-    à 30 ms de l'attaque d'avant."""
+def decisions(p, scores):
+    """Instants des coups annoncés par détecteur ; scores : {détecteur: (candidats, étapes)}. Comme
+    `decide` en Rust, chaque étape d'un candidat est jugée à son pas (attaque + étape), dans l'ordre
+    du temps ; au même pas, les détecteurs dans l'ordre de `KINDS`, et pour chacun le candidat le plus
+    ancien d'abord : la décision à 10 ms d'une attaque peut précéder celle à 30 ms de l'attaque
+    d'avant. Seuils relevés (`QUIET_RAISE`) pour le kick sans kick depuis `QUIET_S`, pour la caisse
+    claire sans aucun coup reconnu depuis `QUIET_S` (les détecteurs absents de `scores` n'en
+    reconnaissent aucun)."""
     thr = np.array([np.log(t / (1 - t)) for t in THRESHOLDS])
-    gap = GAP if kind == "kick" else SNARE_GAP
-    events = sorted((p[i] + s, p[i], k, i) for i in np.flatnonzero((scores > thr).any(1)) for k, s in enumerate(STAGES))
-    det, last, done = [], -9.0, set()
-    for when, attack, k, i in events:
-        since = attack * HOP - last
-        quiet = QUIET_RAISE if kind == "kick" and since > QUIET_S else 0.0
-        if i not in done and since > gap and scores[i, k] > thr[k] + quiet:
-            det.append((when + 1) * HOP)
-            last = attack * HOP
-            done.add(i)
+    order = {kind: n for n, kind in enumerate(KINDS)}
+    events = sorted(
+        (p[i] + s, order[kind], p[i], k, i, kind)
+        for kind, sc in scores.items()
+        for i in np.flatnonzero((sc > thr).any(1))
+        for k, s in enumerate(STAGES)
+    )
+    det = {kind: [] for kind in scores}
+    last = dict.fromkeys(scores, -9.0)
+    done = set()
+    for when, _, attack, k, i, kind in events:
+        t = attack * HOP
+        since = t - last[kind]
+        calme = {"kick": since, "caisse": t - max(last.values())}.get(kind, 0.0)
+        quiet = QUIET_RAISE if calme > QUIET_S else 0.0
+        gap = GAP if kind == "kick" else SNARE_GAP
+        if (kind, i) not in done and since > gap and scores[kind][i, k] > thr[k] + quiet:
+            det[kind].append((when + 1) * HOP)
+            last[kind] = t
+            done.add((kind, i))
     return det
 
 
-def simulate(p, scores, refs, kind, doubt=()):
-    """Coups annoncés comparés à la référence → (vrais, détectés, référence). Une détection sur un
-    instant douteux n'est comptée ni juste ni fausse."""
-    det = decisions(p, scores, kind)
+def simulate(det, refs, doubt=()):
+    """Coups annoncés (`det`) comparés à la référence → (vrais, détectés, référence). Une détection
+    sur un instant douteux n'est comptée ni juste ni fausse."""
     refs, doubt = np.asarray(refs), np.asarray(doubt)
     hit = lambda h, r: len(r) > 0 and bool(np.any((h >= r - 0.02) & (h <= r + 0.07)))
     det = [h for h in det if hit(h, refs) or not hit(h, doubt)]
@@ -408,18 +449,20 @@ def base_name(n):
     return re.sub(r"_v\d$", "", n)
 
 
-def validate(data, weights, tests, resume=None, detail=None):
+def validate(data, weights, tests, resume=None, detail=None, fige=None):
     """weights : {dossier: (poids kick, poids caisse)} des dossiers d'apprentissage ; un dossier est
     évalué s'il pèse 1 (vrai morceau) ou s'il est dans `tests`. `resume` : fichier où sont notés les
     groupes finis, pour qu'une validation interrompue reprenne au groupe suivant (les groupes sont
     indépendants : chaque apprentissage repart de la même graine). `detail` : fichier TSV qui reçoit une
-    ligne par morceau et par détecteur (trouvés, annoncés, attendus, durée en secondes)."""
+    ligne par morceau et par détecteur (trouvés, annoncés, attendus, durée en secondes). `fige` : voir
+    `train` ; seuls les détecteurs appris sont évalués."""
     C = Corpus(data)
     evald = [d for d in data if d in tests or weights.get(d, (0,))[0] == 1]
     names = sorted({base_name(t["name"]) for t in C.tracks if t["dir"] in evald})
     fold = dict(zip(names, np.random.default_rng(0).permutation(len(names)) % 5))
     group = lambda t: fold.get(base_name(t["name"]), -1)
-    sig = repr((sorted(weights.items()), sorted(tests), len(C.tracks)))
+    learn = learned(fige)
+    sig = repr((sorted(weights.items()), sorted(tests), len(C.tracks), learn))
     state = {"sig": sig, "done": 0, "tot": {}, "rows": []}
     if resume and resume.exists():
         old = json.loads(resume.read_text(encoding="utf-8"))
@@ -429,14 +472,15 @@ def validate(data, weights, tests, resume=None, detail=None):
     tot = {tuple(k.split("|")): np.array(v) for k, v in state["tot"].items()}
     rows = state["rows"]
     for f in range(state["done"], 5):
-        model = train(C, {i: weights[t["dir"]] for i, t in enumerate(C.tracks) if t["dir"] in weights and group(t) != f})
+        model = train(C, {i: weights[t["dir"]] for i, t in enumerate(C.tracks) if t["dir"] in weights and group(t) != f}, fige=fige)
         for i, t in enumerate(C.tracks):
             if t["dir"] in evald and group(t) == f:
                 o = predict(model, C, i)
-                for ki, kind in enumerate(KINDS):
-                    if kind in t["ref"]:
+                det = decisions(t["p"], {kind: o[:, :, ki] for ki, kind in enumerate(KINDS)})
+                for kind in KINDS:
+                    if kind in t["ref"] and kind in learn:
                         key = (kind, pathlib.Path(t["dir"]).name)
-                        r = [*simulate(t["p"], o[:, :, ki], t["ref"][kind], kind, t["doubt"][kind]), t["n"] * HOP]
+                        r = [*simulate(det[kind], t["ref"][kind], t["doubt"][kind]), t["n"] * HOP]
                         tot[key] = tot.get(key, np.zeros(4)) + r
                         rows.append([*key, t["name"], *(float(v) for v in r)])
         print(f"groupe {f + 1}/5", flush=True)
@@ -457,15 +501,19 @@ def validate(data, weights, tests, resume=None, detail=None):
         resume.unlink(missing_ok=True)
 
 
-def write_rust(model, nin, nx, path):
+def write_rust(model, nin, nx, path, fige=None):
+    """Écrit les poids en Rust. Avec `fige` (poids lus par `read_rust`), son GRU et ses détecteurs
+    sont recopiés tels quels (mêmes nombres, au caractère près) et seuls les autres viennent de `model`."""
     fmt = lambda v: np.format_float_scientific(np.float32(v), unique=True, trim="0")  # plus court f32 exact
     row = lambda v: "[" + ", ".join(fmt(x) for x in v) + "]"
     sd = {k: v.detach().cpu().numpy().astype(np.float64) for k, v in model.state_dict().items()}
+    names = ", ".join(RUST[k][1].lower() for k in KINDS)
     out = [
         "// Généré par scripts/kick_modele.py (apprendre) : ne pas modifier à la main.",
         f"// Un GRU ({nin} entrées, état de {G}) avancé à chaque pas de 5 ms garde le contexte ; par détecteur",
-        f"// (kick, caisse claire), trois petits réseaux (mesures de l'attaque + état → {H} tanh → 1), un par",
-        "// instant de décision après l'attaque ; la normalisation des mesures est intégrée à la première couche.",
+        f"// ({names}), trois petits réseaux (mesures de l'attaque + état → {H} tanh → 1),",
+        "// un par instant de décision après l'attaque ; la normalisation des mesures est intégrée à la première",
+        "// couche.",
         "",
         "use crate::kick::{Gru, Net};",
         "",
@@ -475,22 +523,31 @@ def write_rust(model, nin, nx, path):
     ]
     out += [f"pub(crate) const N{s}: usize = {n};" for s, n in zip(STAGES, nx)]
     out += ["", "/// Contexte : portes dans l'ordre de PyTorch (r, z, n).", "pub(crate) static GRU: Gru = Gru {"]
-    for name, key in (("wi", "gru.weight_ih_l0"), ("wh", "gru.weight_hh_l0")):
-        out += [f"    {name}: ["] + [f"        {row(r)}," for r in sd[key]] + ["    ],"]
-    out += [f"    bi: {row(sd['gru.bias_ih_l0'])},", f"    bh: {row(sd['gru.bias_hh_l0'])},", "};", ""]
+    keys = (("wi", "weight_ih_l0"), ("wh", "weight_hh_l0"), ("bi", "bias_ih_l0"), ("bh", "bias_hh_l0"))
+    gru = fige["GRU"] if fige else {k: sd[f"gru.{n}"] for k, n in keys}
+    for name in ("wi", "wh"):
+        out += [f"    {name}: ["] + [f"        {row(r)}," for r in gru[name]] + ["    ],"]
+    out += [f"    bi: {row(gru['bi'])},", f"    bh: {row(gru['bh'])},", "};", ""]
+    learn = learned(fige)
     for ki, kind in enumerate(KINDS):
+        static, label = RUST[kind]
         for si, s in enumerate(STAGES):
-            W, b1 = sd[f"heads.{si}.{ki}.0.weight"], sd[f"heads.{si}.{ki}.0.bias"]
-            Wx = W[:, G:] / sd[f"sd{si}"][None, :]  # normalisation intégrée à la première couche
-            out.append(f"/// {'Kick' if kind == 'kick' else 'Caisse claire'} : décision {s * 5} ms après l'attaque.")
-            out.append(f"pub(crate) static {'KICK' if kind == 'kick' else 'CAISSE'}{s}: Net<N{s}> = Net {{")
-            out += ["    w: ["] + [f"        {row(r)}," for r in Wx] + ["    ],"]
-            out += ["    u: ["] + [f"        {row(r)}," for r in W[:, :G]] + ["    ],"]
-            out.append(f"    b: {row(b1 - Wx @ sd[f'mu{si}'])},")
-            out.append(f"    v: {row(sd[f'heads.{si}.{ki}.2.weight'][0])},")
-            out.append(f"    c: {fmt(sd[f'heads.{si}.{ki}.2.bias'][0])},")
-            out.append(f"    lo: {row(sd[f'lo{si}'])},")
-            out.append(f"    hi: {row(sd[f'hi{si}'])},")
+            if kind in learn:
+                W, b1 = sd[f"heads.{si}.{ki}.0.weight"], sd[f"heads.{si}.{ki}.0.bias"]
+                Wx = W[:, G:] / sd[f"sd{si}"][None, :]  # normalisation intégrée à la première couche
+                net = dict(w=Wx, u=W[:, :G], b=b1 - Wx @ sd[f"mu{si}"], v=sd[f"heads.{si}.{ki}.2.weight"][0])
+                net.update(c=sd[f"heads.{si}.{ki}.2.bias"][0], lo=sd[f"lo{si}"], hi=sd[f"hi{si}"])
+            else:
+                net = fige[f"{static}{s}"]
+            out.append(f"/// {label} : décision {s * 5} ms après l'attaque.")
+            out.append(f"pub(crate) static {static}{s}: Net<N{s}> = Net {{")
+            out += ["    w: ["] + [f"        {row(r)}," for r in net["w"]] + ["    ],"]
+            out += ["    u: ["] + [f"        {row(r)}," for r in net["u"]] + ["    ],"]
+            out.append(f"    b: {row(net['b'])},")
+            out.append(f"    v: {row(net['v'])},")
+            out.append(f"    c: {fmt(net['c'])},")
+            out.append(f"    lo: {row(net['lo'])},")
+            out.append(f"    hi: {row(net['hi'])},")
             out += ["};", ""]
     pathlib.Path(path).write_text("\n".join(out), encoding="utf-8", newline="\n")
     print("écrit", path)
@@ -524,22 +581,24 @@ def detect(model_path, f32_path):
             r, z = sig(gi[:G] + gh[:G]), sig(gi[G : 2 * G] + gh[G : 2 * G])
             h = (1 - z) * np.tanh(gi[2 * G :] + r * gh[2 * G :]) + z * h
         states[i] = h
-    out = []
-    for kind, name in (("kick", "KICK"), ("caisse", "CAISSE")):
-        sc = np.empty((len(p), len(STAGES)))
+    scores = {}
+    for kind, (name, _) in RUST.items():
+        if f"{name}{STAGES[0]}" not in m:  # modèle écrit avant ce détecteur
+            continue
+        sc = scores[kind] = np.empty((len(p), len(STAGES)))
         for si, s in enumerate(STAGES):
             n = m[f"{name}{s}"]
             X = np.clip(features(Lf, L, F, Fpk, P, tot, O, Gm, p, s), n["lo"], n["hi"])
             sc[:, si] = np.tanh(X @ n["w"].T + states[p + s] @ n["u"].T + n["b"]) @ n["v"] + n["c"]
-        out += [(t, kind) for t in decisions(p, sc, kind)]
-    return sorted(out)
+    return sorted((t, kind) for kind, det in decisions(p, scores).items() for t in det)
 
 
 # --- données d'appoint ---------------------------------------------------------------------------
 
 
 def synth_clip(rng, dur=30.0):
-    """Extrait de boîte à rythmes aux paramètres tirés au hasard ; renvoie (signal, kicks, caisses).
+    """Extrait de boîte à rythmes aux paramètres tirés au hasard ; renvoie (signal, kicks, caisses,
+    charlestons).
 
     Pour la caisse claire, ces extraits pèsent peu (`synth@0.25/0.1`) : à 0,25 ils faisaient baisser
     sa précision sur la vraie musique (F1 0,645 → 0,621) ; sans eux, une caisse claire de boîte à
@@ -609,10 +668,12 @@ def synth_clip(rng, dur=30.0):
     # charleston
     hgain, hlen = rng.uniform(0.03, 0.3), int(SR * 0.05)
     th = np.arange(hlen) / SR
+    hats = []
     for s in range(0, steps, rng.choice([1, 2])):
         i = int(s * step * SR)
         j = min(n, i + hlen)
         out[i:j] += hgain * (np.diff(rng.normal(0, 1, hlen + 1)) * np.exp(-th * rng.uniform(50, 120)))[: j - i]
+        hats.append(i / SR)
     # basse tenue, parfois creusée par le kick (sidechain)
     if rng.random() < 0.7:
         notes = rng.uniform(35, 85, 8)
@@ -626,14 +687,16 @@ def synth_clip(rng, dur=30.0):
             env *= 1 - 0.9 * np.exp(-(t % beat) * 12)
         out += rng.uniform(0.1, 0.5) * wave * env
     out *= 0.9 / (np.abs(out).max() + 1e-9)
-    return out.astype("<f4"), kicks, sorted(snares)
+    return out.astype("<f4"), kicks, sorted(snares), hats
 
 
-def save(dest, name, x, kicks, snares=None):
+def save(dest, name, x, kicks, snares=None, hats=None):
     x.astype("<f4").tofile(dest / f"{name}.f32")
     (dest / f"{name}.kicks").write_text("".join(f"{v:.4f}\n" for v in kicks))
     if snares is not None:
         (dest / f"{name}.caisses").write_text("".join(f"{v:.4f}\n" for v in snares))
+    if hats is not None:
+        (dest / f"{name}.charlestons").write_text("".join(f"{v:.4f}\n" for v in hats))
 
 
 def variants(root, dest):
@@ -678,11 +741,12 @@ def main():
     elif mode in ("valider", "apprendre"):
         out = args.pop(0) if mode == "apprendre" else None
         weights, tests, default, files = {}, [], 1.0, {}
-        for opt in ("--reprise", "--detail"):
+        for opt in ("--reprise", "--detail", "--fige"):
             if opt in args:
                 k = args.index(opt)
                 files[opt] = pathlib.Path(args[k + 1])
                 del args[k : k + 2]
+        fige = read_rust(files["--fige"]) if "--fige" in files else None
         for a in args:
             if a in ("--leger", "--essai"):
                 default = LIGHT if a == "--leger" else None
@@ -696,11 +760,11 @@ def main():
             weights[d] = (wk, float(ws) if ws else wk)
         data = load(list(dict.fromkeys(list(weights) + (tests if mode == "valider" else []))))
         if mode == "valider":
-            validate(data, weights, tests, files.get("--reprise"), files.get("--detail"))
+            validate(data, weights, tests, files.get("--reprise"), files.get("--detail"), fige)
         else:
             C = Corpus(data)
-            model = train(C, {i: weights[t["dir"]] for i, t in enumerate(C.tracks)})
-            write_rust(model, C.fin.shape[1], [x.shape[1] for x in C.cx], out)
+            model = train(C, {i: weights[t["dir"]] for i, t in enumerate(C.tracks)}, fige=fige)
+            write_rust(model, C.fin.shape[1], [x.shape[1] for x in C.cx], out, fige)
     else:
         sys.exit(__doc__)
 
