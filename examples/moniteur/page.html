@@ -273,7 +273,7 @@ kbd { border: 1px solid var(--axe); border-bottom-width: 2px; border-radius: 4px
         <li>Frappe <kbd>Espace</kbd> sur les temps : tes frappes s'inscrivent sur la piste violette, et l'écart médian dit de combien les temps détectés tombent avant ou après les tiens (on frappe d'ordinaire 20 à 50 ms en avance).</li>
         <li><kbd>M</kbd> marque un défaut à l'instant (kick manqué, faux coup, tempo perdu) ; <b>Exporter</b> garde les 30 dernières secondes affichées (images, coups, frappes, marques) dans un fichier JSON à joindre à une remarque.</li>
         <li>Les coups sont placés à l'instant où ils sont reconnus, 20 à 30 ms après l'attaque : c'est le moment où les applications réagissent. Les temps de <code>spectre</code> sont annoncés un peu en avance (30 ms).</li>
-        <li>Avec <code>--fichier</code>, un morceau du banc est rejoué sans le son ; ses coups de référence s'affichent en creux sous les pistes Kick et Caisse claire : contour plein pour un coup sûr, pâle et court pour un coup douteux (le banc n'y compte une détection ni juste ni fausse).</li>
+        <li>Avec <code>--fichier</code>, un morceau du banc est rejoué sans le son ; ses coups de référence s'affichent en creux sous les pistes Kick, Caisse claire et Charleston : contour plein pour un coup sûr, pâle et court pour un coup douteux (le banc n'y compte une détection ni juste ni fausse).</li>
       </ol>
     </div>
   </section>
@@ -288,7 +288,7 @@ const signe = (v, d = 0) => (v > 0 ? '+' : v < 0 ? '−' : '') + nf(Math.abs(v),
 const borne = (v, a, b) => Math.min(b, Math.max(a, v));
 const mediane = a => { if (!a.length) return NaN; const s = [...a].sort((x, y) => x - y); const m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
 
-const GENRES = ['kick', 'caisse', 'charleston', 'temps', 'pulsation', 'drop', 'ref_kick', 'ref_caisse'];
+const GENRES = ['kick', 'caisse', 'charleston', 'temps', 'pulsation', 'drop', 'ref_kick', 'ref_caisse', 'ref_charleston'];
 const S = {
   images: [], ev: Object.fromEntries(GENRES.map(g => [g, []])), frappes: [], marques: [],
   ecarts: [], decalageHorloge: null, recu: 0, serveur: null, gen: null, dernierT: -Infinity,
@@ -503,7 +503,8 @@ const PISTES = [
   { g: 'ref_kick', nom: 'Kick (référence)', c: 's1', ref: true },
   { g: 'caisse', nom: 'Caisse claire', c: 's2', force: true },
   { g: 'ref_caisse', nom: 'Caisse (référence)', c: 's2', ref: true },
-  { g: 'charleston', nom: 'Charleston', c: 's3' },
+  { g: 'charleston', nom: 'Charleston', c: 's3', force: true },
+  { g: 'ref_charleston', nom: 'Charleston (référence)', c: 's3', ref: true },
   { g: 'temps', nom: 'Temps (spectre)', c: 's4' },
   { g: 'pulsation', nom: 'Temps (pulsation)', c: 's5' },
   { g: 'drop', nom: 'Drop', c: 's6' },
@@ -698,7 +699,7 @@ toile.addEventListener('wheel', e => {
   S.tvPause = borne(S.tvPause + Math.sign(e.deltaY) * S.fenetre * 0.08, S.images[0].t + S.fenetre * 0.5, S.dernierT);
 }, { passive: false });
 
-const NOMS_EV = { kick: 'kick', caisse: 'caisse claire', charleston: 'charleston', temps: 'temps (spectre)', pulsation: 'temps (pulsation)', drop: 'drop', ref_kick: 'kick de référence', ref_caisse: 'caisse de référence' };
+const NOMS_EV = { kick: 'kick', caisse: 'caisse claire', charleston: 'charleston', temps: 'temps (spectre)', pulsation: 'temps (pulsation)', drop: 'drop', ref_kick: 'kick de référence', ref_caisse: 'caisse de référence', ref_charleston: 'charleston de référence' };
 function survol(tv, X, d0, W, pw) {
   const b = $('#bulle'), m = S.souris;
   if (!m || m.x < L.gauche || m.x > L.gauche + pw || m.y > L.axe) { b.hidden = true; return; }

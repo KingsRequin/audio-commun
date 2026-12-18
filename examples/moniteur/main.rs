@@ -5,14 +5,14 @@
 //!
 //! Le moniteur écoute la sortie son par défaut (la page permet d'en choisir une autre, ou le son de
 //! certaines applications) et fait tourner ce que font les applications : l'analyse spectrale à
-//! 60 images par seconde (`spectre`, comme Prisme et Horizon), le détecteur de grosse caisse et de
-//! caisse claire avec le tempo tiré de ses kicks (`kick` et `pulsation`, comme Essaim), les niveaux
-//! stéréo de la capture. Chaque image part vers la page (Server-Sent Events) avec les coups et les
-//! temps survenus depuis la précédente, datés à quelques millisecondes près.
+//! 60 images par seconde (`spectre`, comme Prisme et Horizon), le détecteur de grosse caisse, de
+//! caisse claire et de charleston avec le tempo tiré de ses kicks (`kick` et `pulsation`, comme
+//! Essaim), les niveaux stéréo de la capture. Chaque image part vers la page (Server-Sent Events)
+//! avec les coups et les temps survenus depuis la précédente, datés à quelques millisecondes près.
 //!
 //! `--fichier` rejoue à la place un morceau du banc (`<nom>.f32` : mono, f32 petit-boutiste,
 //! 48 kHz) en temps réel, sans le faire entendre, avec ses coups de référence (`<nom>.kicks`,
-//! `<nom>.caisses`) s'ils sont à côté.
+//! `<nom>.caisses`, `<nom>.charlestons`) s'ils sont à côté.
 //!
 //! Le serveur n'écoute que sur 127.0.0.1 et refuse les requêtes venues d'une autre origine.
 

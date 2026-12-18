@@ -20,10 +20,10 @@ const BLOC: usize = 128;
 /// Ce qui se passe à un instant précis (en ms depuis le lancement du moniteur).
 #[derive(Clone, Copy)]
 pub enum Genre {
-    /// Grosse caisse et caisse claire reconnues par `kick` (les mêmes que celles de `spectre`).
+    /// Grosse caisse, caisse claire et charleston reconnus par `kick` (les mêmes que ceux de
+    /// `spectre`).
     Kick,
     Caisse,
-    /// Charleston (flux spectral de `spectre`).
     Charleston,
     /// Temps de `spectre` (grille du tempo, ou les kicks sans tempo fiable).
     Temps,
@@ -34,6 +34,7 @@ pub enum Genre {
     /// Coups de référence d'un morceau du banc (mode fichier).
     RefKick,
     RefCaisse,
+    RefCharleston,
 }
 
 impl Genre {
@@ -47,6 +48,7 @@ impl Genre {
             Genre::Drop => "drop",
             Genre::RefKick => "ref_kick",
             Genre::RefCaisse => "ref_caisse",
+            Genre::RefCharleston => "ref_charleston",
         }
     }
 }
@@ -58,11 +60,13 @@ struct Evenement {
     force: f32,
 }
 
-/// Détecteur de grosse caisse et de caisse claire, et tempo de ses kicks : ce que fait Essaim.
+/// Détecteur de grosse caisse, de caisse claire et de charleston, et tempo de ses kicks : ce que
+/// fait Essaim.
 struct Batterie {
     an: kick::Analyzer,
     kicks: u32,
     caisses: u32,
+    charlestons: u32,
     pulsation: Pulsation,
 }
 
@@ -72,12 +76,13 @@ impl Batterie {
             an: kick::Analyzer::new(sample_rate),
             kicks: 0,
             caisses: 0,
+            charlestons: 0,
             pulsation: Pulsation::new(),
         }
     }
 
-    /// Note les coups reconnus depuis l'appel précédent, à l'instant `t`. Deux kicks sont espacés
-    /// d'au moins 0,1 s : un bloc en contient au plus un de chaque.
+    /// Note les coups reconnus depuis l'appel précédent, à l'instant `t`. Deux coups d'un même
+    /// détecteur sont espacés d'au moins 50 ms : un bloc en contient au plus un de chaque.
     fn noter(&mut self, t: f64, evenements: &mut Vec<Evenement>) {
         if self.an.kicks != self.kicks {
             self.kicks = self.an.kicks;
@@ -94,6 +99,14 @@ impl Batterie {
                 genre: Genre::Caisse,
                 t,
                 force: self.an.caisse_force,
+            });
+        }
+        if self.an.charlestons != self.charlestons {
+            self.charlestons = self.an.charlestons;
+            evenements.push(Evenement {
+                genre: Genre::Charleston,
+                t,
+                force: self.an.charleston_force,
             });
         }
     }
@@ -125,7 +138,6 @@ pub struct Analyse {
     spectre: Option<spectre::Analyzer>,
     batterie: Option<Batterie>,
     image: AudioFeatures,
-    charlestons: EventCounter,
     temps: EventCounter,
     drops: EventCounter,
     evenements: Vec<Evenement>,
@@ -146,7 +158,6 @@ impl Analyse {
             spectre: None,
             batterie: None,
             image: AudioFeatures::default(),
-            charlestons: EventCounter::default(),
             temps: EventCounter::default(),
             drops: EventCounter::default(),
             evenements: Vec::new(),
@@ -180,13 +191,9 @@ impl Analyse {
         let Some(s) = &mut self.spectre else { return };
         s.analyze(&mut self.image);
         let f = &self.image;
-        for (genre, compteur, n, force) in [
-            (Genre::Charleston, &mut self.charlestons, f.hihats, f.hihat),
-            (Genre::Temps, &mut self.temps, f.beats, 1.0),
-            (Genre::Drop, &mut self.drops, f.drops, 1.0),
-        ] {
+        for (genre, compteur, n) in [(Genre::Temps, &mut self.temps, f.beats), (Genre::Drop, &mut self.drops, f.drops)] {
             for _ in 0..compteur.take(n) {
-                self.evenements.push(Evenement { genre, t, force });
+                self.evenements.push(Evenement { genre, t, force: 1.0 });
             }
         }
 

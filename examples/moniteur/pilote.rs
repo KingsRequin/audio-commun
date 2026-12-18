@@ -208,9 +208,9 @@ impl Pilote {
     }
 }
 
-/// Coups de référence d'un morceau du banc (`<nom>.kicks`, `<nom>.caisses` : un instant en
-/// secondes par ligne), et ceux où la référence est incertaine (`<nom>.kicks_doute`,
-/// `<nom>.caisses_doute` : le banc n'y compte une détection ni juste ni fausse).
+/// Coups de référence d'un morceau du banc (`<nom>.kicks`, `<nom>.caisses`, `<nom>.charlestons` :
+/// un instant en secondes par ligne), et ceux où la référence est incertaine (mêmes noms suivis de
+/// `_doute` : le banc n'y compte une détection ni juste ni fausse).
 struct Reference {
     genre: Genre,
     doute: bool,
@@ -224,6 +224,8 @@ impl Reference {
             (Genre::RefKick, "kicks_doute", true),
             (Genre::RefCaisse, "caisses", false),
             (Genre::RefCaisse, "caisses_doute", true),
+            (Genre::RefCharleston, "charlestons", false),
+            (Genre::RefCharleston, "charlestons_doute", true),
         ]
         .into_iter()
         .map(|(genre, ext, doute)| {
