@@ -51,3 +51,9 @@ required-features = ["spectre"]
 [[example]]
 name = "tempo_bench"
 required-features = ["spectre"]
+
+# Page web locale qui affiche en direct tout ce que calcule la bibliothèque.
+[[example]]
+name = "moniteur"
+required-features = ["capture", "spectre"]
+test = true

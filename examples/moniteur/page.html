@@ -1,0 +1,891 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Moniteur audio-commun</title>
+<link rel="icon" href="data:,">
+<style>
+/* Jetons de couleur : palette de référence de visualisation (catégories validées pour le
+   daltonisme dans cet ordre), une valeur claire et une sombre pour chaque rôle. */
+:root {
+  color-scheme: light;
+  --surface: #ffffff; --page: #f9f9f9; --texte: #191919; --texte2: #666666;
+  --grille: #e7e7e7; --axe: #c2c2c2; --bord: rgba(11,11,11,0.10);
+  --s1: #257de0; --s2: #f47230; --s3: #00b894; --s4: #f2a600;
+  --s5: #ee7fac; --s6: #008a17; --s7: #6a4ce2;
+  --seq1: #9dc8f7; --seq2: #338ced; --seq3: #0e3d7e;
+  --bon: #0aac23; --attention: #fbb315; --critique: #dc3c3d;
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="clair"])) {
+    color-scheme: dark;
+    --surface: #191919; --page: #0b0b0b; --texte: #efefef; --texte2: #9c9c9c;
+    --grille: #303030; --axe: #474747; --bord: rgba(255,255,255,0.10);
+    --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05;
+    --s5: #e24d8b; --s6: #0aac23; --s7: #9887ef;
+    --seq1: #1757ac; --seq2: #338ced; --seq3: #cce3fd;
+  }
+}
+:root[data-theme="sombre"] {
+  color-scheme: dark;
+  --surface: #191919; --page: #0b0b0b; --texte: #efefef; --texte2: #9c9c9c;
+  --grille: #303030; --axe: #474747; --bord: rgba(255,255,255,0.10);
+  --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05;
+  --s5: #e24d8b; --s6: #0aac23; --s7: #9887ef;
+  --seq1: #1757ac; --seq2: #338ced; --seq3: #cce3fd;
+}
+
+* { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--page); color: var(--texte);
+  font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+button, select, input { font: inherit; color: inherit; }
+h1 { font-size: 15px; font-weight: 600; margin: 0; white-space: nowrap; }
+h1 span { color: var(--texte2); font-weight: 400; }
+h2 { font-size: 12px; font-weight: 600; margin: 0 0 8px; color: var(--texte2); text-transform: uppercase; letter-spacing: .04em; }
+
+.barre {
+  position: sticky; top: 0; z-index: 2;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px;
+  padding: 10px 16px; background: var(--surface); border-bottom: 1px solid var(--bord);
+}
+.groupe { display: flex; align-items: center; gap: 8px; }
+.etiquette { color: var(--texte2); }
+select, .bouton, summary {
+  background: var(--page); border: 1px solid var(--bord); border-radius: 6px; padding: 4px 9px; cursor: pointer;
+}
+select { max-width: 280px; }
+.bouton:hover, summary:hover, select:hover { border-color: var(--axe); }
+.bouton[aria-pressed="true"] { background: var(--texte); color: var(--surface); border-color: var(--texte); }
+.segmente { display: inline-flex; border: 1px solid var(--bord); border-radius: 6px; overflow: hidden; }
+.segmente button { border: 0; background: var(--page); padding: 4px 9px; cursor: pointer; }
+.segmente button + button { border-left: 1px solid var(--bord); }
+.segmente button[aria-pressed="true"] { background: var(--texte); color: var(--surface); }
+input[type=range] { width: 140px; accent-color: var(--texte2); }
+output { min-width: 52px; font-variant-numeric: tabular-nums; }
+
+details { position: relative; }
+summary { list-style: none; }
+summary::-webkit-details-marker { display: none; }
+.popover {
+  position: absolute; top: calc(100% + 6px); left: 0; z-index: 3; min-width: 280px; max-height: 60vh; overflow: auto;
+  background: var(--surface); border: 1px solid var(--bord); border-radius: 8px; padding: 10px;
+  box-shadow: 0 8px 24px rgba(0,0,0,.18);
+}
+.popover label { display: flex; align-items: center; gap: 8px; padding: 3px 0; }
+.popover .joue { color: var(--bon); font-size: 11px; }
+.popover .vide { color: var(--texte2); }
+.popover .actions { display: flex; gap: 8px; margin-top: 8px; }
+
+.puce { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 99px; border: 1px solid var(--bord); white-space: nowrap; }
+.puce::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--c, var(--texte2)); }
+.espace { flex: 1; }
+
+main { padding: 14px 16px 24px; display: grid; gap: 14px; }
+.carte { background: var(--surface); border: 1px solid var(--bord); border-radius: 10px; padding: 12px 14px; }
+
+.instant {
+  display: grid; gap: 14px;
+  grid-template-columns: repeat(4, minmax(104px, 128px)) minmax(340px, 2fr) minmax(250px, 1.3fr) minmax(170px, 1fr) minmax(190px, 1fr);
+}
+@media (max-width: 1500px) { .instant { grid-template-columns: repeat(4, 1fr); } .instant > .tempo { grid-column: span 2; } }
+
+.pad { display: flex; flex-direction: column; align-items: center; gap: 4px; text-align: center; }
+.pad .nom { font-weight: 600; white-space: nowrap; }
+.lampe {
+  --a: 0; width: 46px; height: 46px; border-radius: 50%; margin: 4px 0; flex: none;
+  background: color-mix(in srgb, var(--c) calc(var(--a) * 100%), var(--page));
+  box-shadow: 0 0 0 2px var(--surface), 0 0 0 3px color-mix(in srgb, var(--c) 45%, transparent);
+}
+.pad .taux { font-size: 20px; font-weight: 600; }
+.pad .petit { color: var(--texte2); font-size: 12px; }
+
+.tempo { display: flex; gap: 16px; align-items: center; }
+.tempo svg { flex: none; }
+.tempo .texte { display: grid; gap: 5px; min-width: 0; flex: 1; }
+.tempo .bpm { font-size: 30px; font-weight: 600; line-height: 1.1; white-space: nowrap; }
+.tempo .bpm small { font-size: 13px; font-weight: 400; color: var(--texte2); }
+.ligne { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+.pastille { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--c); flex: none; transform: translateY(-1px); }
+.jauge { height: 6px; border-radius: 3px; background: var(--grille); overflow: hidden; flex: 1; min-width: 60px; }
+.jauge > div { height: 100%; width: 0; background: var(--texte2); border-radius: 3px; }
+.badge { font-size: 11px; padding: 1px 7px; border-radius: 99px; border: 1px solid var(--bord); color: var(--texte2); }
+.badge.actif { color: var(--texte); border-color: var(--texte2); }
+.texte2 { color: var(--texte2); }
+.num { font-variant-numeric: tabular-nums; }
+
+.tonalite { display: flex; gap: 14px; align-items: center; }
+.tonalite svg { flex: none; }
+.tonalite text { font-size: 11px; fill: var(--texte2); text-anchor: middle; dominant-baseline: central; }
+.tonalite text.choisie { fill: var(--texte); font-weight: 700; font-size: 13px; }
+.grand { font-size: 26px; font-weight: 600; line-height: 1.1; }
+
+.barres { display: grid; grid-template-columns: 18px 1fr 64px; gap: 6px 8px; align-items: center; }
+.barres .jauge { height: 8px; }
+
+.chrono { position: relative; padding: 10px 6px 6px; }
+.chrono canvas { display: block; width: 100%; }
+.bulle {
+  position: absolute; pointer-events: none; z-index: 1; min-width: 170px;
+  background: var(--surface); border: 1px solid var(--bord); border-radius: 8px; padding: 8px 10px;
+  box-shadow: 0 6px 20px rgba(0,0,0,.2); font-size: 12px;
+}
+.bulle b { display: block; margin-bottom: 4px; }
+.bulle div { display: flex; justify-content: space-between; gap: 14px; }
+.bulle span:last-child { font-variant-numeric: tabular-nums; }
+.consigne { color: var(--texte2); font-size: 12px; margin: 6px 8px 0; }
+
+.bas { display: grid; grid-template-columns: 1.4fr 1fr; gap: 14px; align-items: start; }
+@media (max-width: 1100px) { .bas { grid-template-columns: 1fr; } }
+table { border-collapse: collapse; width: 100%; font-size: 12px; }
+td, th { padding: 3px 8px; border-bottom: 1px solid var(--grille); text-align: left; vertical-align: top; }
+th { color: var(--texte2); font-weight: 600; }
+td.v { font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+td code { font-size: 11px; }
+tr.groupe-t td { color: var(--texte2); font-weight: 600; padding-top: 10px; }
+.colonnes { columns: 2 420px; column-gap: 24px; }
+.colonnes table { break-inside: avoid; }
+.aide ol { margin: 0; padding-left: 18px; }
+.aide li { margin-bottom: 6px; }
+kbd { border: 1px solid var(--axe); border-bottom-width: 2px; border-radius: 4px; padding: 0 5px; font: 11px/1.6 system-ui, sans-serif; }
+.alerte { color: var(--critique); }
+</style>
+</head>
+<body>
+<header class="barre">
+  <h1>Moniteur <span>audio-commun</span></h1>
+  <div class="groupe">
+    <span class="etiquette">Écoute</span>
+    <select id="sortie" aria-label="Sortie écoutée"></select>
+    <details id="applis">
+      <summary>Applications…</summary>
+      <div class="popover">
+        <div id="liste-applis"></div>
+        <div class="actions">
+          <button class="bouton" id="ecouter-applis">Écouter celles-ci</button>
+          <button class="bouton" id="rafraichir">Rafraîchir</button>
+        </div>
+      </div>
+    </details>
+  </div>
+  <span id="etat" class="puce">Connexion…</span>
+  <div class="espace"></div>
+  <label class="groupe" title="Retarde l'affichage pour le caler sur ce que tu entends (casque Bluetooth : 150 à 250 ms)">
+    <span class="etiquette">Décalage</span>
+    <input type="range" id="decalage" min="0" max="500" step="5">
+    <output id="decalage-val" class="num">0 ms</output>
+  </label>
+  <div class="groupe">
+    <span class="etiquette">Fenêtre</span>
+    <div class="segmente" id="fenetre">
+      <button data-ms="4000">4 s</button><button data-ms="8000">8 s</button><button data-ms="16000">16 s</button>
+    </div>
+  </div>
+  <button class="bouton" id="pause" aria-pressed="false" title="P">Pause</button>
+  <button class="bouton" id="exporter" title="Les 30 dernières secondes affichées, en JSON">Exporter 30 s</button>
+  <button class="bouton" id="theme" title="Thème : automatique, sombre, clair">Thème</button>
+</header>
+
+<main>
+  <section class="instant">
+    <div class="carte pad" data-genre="kick" style="--c: var(--s1)">
+      <span class="nom">Kick</span><div class="lampe"></div>
+      <span class="taux num">—</span><span class="petit">par minute</span><span class="petit total num">0 en tout</span>
+    </div>
+    <div class="carte pad" data-genre="caisse" style="--c: var(--s2)">
+      <span class="nom">Caisse claire</span><div class="lampe"></div>
+      <span class="taux num">—</span><span class="petit">par minute</span><span class="petit total num">0 en tout</span>
+    </div>
+    <div class="carte pad" data-genre="charleston" style="--c: var(--s3)">
+      <span class="nom">Charleston</span><div class="lampe"></div>
+      <span class="taux num">—</span><span class="petit">par minute</span><span class="petit total num">0 en tout</span>
+    </div>
+    <div class="carte pad" data-genre="drop" style="--c: var(--s6)">
+      <span class="nom">Drop</span><div class="lampe"></div>
+      <span class="taux num">0</span><span class="petit">en tout</span><span class="petit total">aucun</span>
+    </div>
+
+    <div class="carte tempo">
+      <svg id="anneau" width="96" height="96" viewBox="-48 -48 96 96" aria-label="Phase du temps">
+        <circle r="40" fill="none" stroke="var(--grille)" stroke-width="2"/>
+        <circle id="eclair" r="40" fill="none" stroke="var(--s4)" stroke-width="4" opacity="0"/>
+        <circle r="28" fill="none" stroke="var(--grille)" stroke-width="2"/>
+        <circle id="eclair-p" r="28" fill="none" stroke="var(--s5)" stroke-width="4" opacity="0"/>
+        <line x1="0" y1="-46" x2="0" y2="-34" stroke="var(--axe)" stroke-width="2"/>
+        <circle id="point-s" r="6" fill="var(--s4)" stroke="var(--surface)" stroke-width="2" cy="-40"/>
+        <circle id="point-p" r="5" fill="var(--s5)" stroke="var(--surface)" stroke-width="2" cy="-28"/>
+      </svg>
+      <div class="texte">
+        <div class="bpm"><span class="pastille" style="--c: var(--s4)"></span> <span id="bpm" class="num">—</span> <small>BPM · spectre</small></div>
+        <div class="ligne"><span class="texte2">confiance</span><div class="jauge"><div id="confiance"></div></div><span id="confiance-v" class="num">—</span></div>
+        <div class="ligne"><span class="pastille" style="--c: var(--s5)"></span><span>Kicks (pulsation) : <b id="puls" class="num">—</b></span><span id="relais" class="badge" title="Aucun kick depuis 2 s alors qu'un tempo est connu : Essaim suit la grille seule">relais</span></div>
+        <div class="ligne"><span class="pastille" style="--c: var(--s7)"></span><span>Tes frappes : <b id="frappes" class="num">—</b></span></div>
+        <div id="ecart" class="texte2 num"></div>
+      </div>
+    </div>
+
+    <div class="carte tonalite">
+      <svg id="roue" width="120" height="120" viewBox="-60 -60 120 120" aria-label="Note dominante sur le cycle des quintes"></svg>
+      <div>
+        <h2>Note dominante</h2>
+        <div class="grand" id="note">—</div>
+        <div class="texte2">netteté <span id="nettete" class="num">—</span></div>
+        <div class="texte2">brillance <span id="brillance" class="num">—</span></div>
+      </div>
+    </div>
+
+    <div class="carte">
+      <h2>Basse (kick)</h2>
+      <div class="grand" id="basse-note">—</div>
+      <div class="texte2 num" id="basse-hz">hauteur inconnue</div>
+      <div class="ligne" style="margin-top:8px"><span class="texte2">niveau</span><div class="jauge"><div id="basse-niveau"></div></div><span id="basse-v" class="num">—</span></div>
+    </div>
+
+    <div class="carte">
+      <h2>Niveaux de la capture</h2>
+      <div class="barres">
+        <span>G</span><div class="jauge"><div id="g"></div></div><span id="g-v" class="num">—</span>
+        <span>D</span><div class="jauge"><div id="d"></div></div><span id="d-v" class="num">—</span>
+        <span>∑</span><div class="jauge"><div id="m"></div></div><span id="m-v" class="num">—</span>
+      </div>
+      <div class="texte2" id="balance" style="margin-top:8px">—</div>
+    </div>
+  </section>
+
+  <section class="carte chrono">
+    <canvas id="chrono" aria-label="Chronologie : coups, temps, enveloppes, spectre et niveaux"></canvas>
+    <div id="bulle" class="bulle" hidden></div>
+    <p class="consigne"><kbd>Espace</kbd> frapper le temps · <kbd>M</kbd> marquer un défaut · <kbd>P</kbd> pause (molette : remonter le temps) · le bord droit est l'instant entendu, décalage compris</p>
+  </section>
+
+  <section class="bas">
+    <div class="carte">
+      <h2>Valeurs (toutes les sorties, à l'instant affiché)</h2>
+      <div class="colonnes" id="valeurs"></div>
+    </div>
+    <div class="carte aide">
+      <h2>Comment juger</h2>
+      <ol>
+        <li>Lance ta musique. Les lampes <b>Kick</b>, <b>Caisse claire</b> et <b>Charleston</b> doivent s'allumer avec les coups que tu entends, et les deux points de l'anneau passer en haut sur chaque temps.</li>
+        <li>Si tout s'allume en avance d'un même écart, règle le <b>Décalage</b> : l'affichage est retardé d'autant (casque Bluetooth : 150 à 250 ms ; enceintes ou casque filaires : presque rien).</li>
+        <li>Frappe <kbd>Espace</kbd> sur les temps : tes frappes s'inscrivent sur la piste violette, et l'écart médian dit de combien les temps détectés tombent avant ou après les tiens (on frappe d'ordinaire 20 à 50 ms en avance).</li>
+        <li><kbd>M</kbd> marque un défaut à l'instant (kick manqué, faux coup, tempo perdu) ; <b>Exporter</b> garde les 30 dernières secondes affichées (images, coups, frappes, marques) dans un fichier JSON à joindre à une remarque.</li>
+        <li>Les coups sont placés à l'instant où ils sont reconnus, 20 à 30 ms après l'attaque : c'est le moment où les applications réagissent. Les temps de <code>spectre</code> sont annoncés un peu en avance (30 ms).</li>
+        <li>Avec <code>--fichier</code>, un morceau du banc est rejoué sans le son ; ses coups de référence s'affichent en creux sous les pistes Kick et Caisse claire : contour plein pour un coup sûr, pâle et court pour un coup douteux (le banc n'y compte une détection ni juste ni fausse).</li>
+      </ol>
+    </div>
+  </section>
+</main>
+
+<script>
+'use strict';
+const $ = s => document.querySelector(s);
+const nf = (v, d = 0) => Number.isFinite(v)
+  ? v.toLocaleString('fr-FR', { minimumFractionDigits: d, maximumFractionDigits: d }) : '—';
+const signe = (v, d = 0) => (v > 0 ? '+' : v < 0 ? '−' : '') + nf(Math.abs(v), d);
+const borne = (v, a, b) => Math.min(b, Math.max(a, v));
+const mediane = a => { if (!a.length) return NaN; const s = [...a].sort((x, y) => x - y); const m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
+
+const GENRES = ['kick', 'caisse', 'charleston', 'temps', 'pulsation', 'drop', 'ref_kick', 'ref_caisse'];
+const S = {
+  images: [], ev: Object.fromEntries(GENRES.map(g => [g, []])), frappes: [], marques: [],
+  ecarts: [], decalageHorloge: null, recu: 0, serveur: null, gen: null, dernierT: -Infinity,
+  pause: false, tvPause: 0,
+  decalage: +(localStorage.getItem('moniteur.decalage') ?? 0),
+  fenetre: +(localStorage.getItem('moniteur.fenetre') ?? 8000),
+  source: null, refs: false, souris: null, dernierTableau: 0, alerte: null,
+};
+
+// ---------- Réception ----------
+function reinitialiser() {
+  S.images = []; for (const g of GENRES) S.ev[g] = []; S.frappes = []; S.marques = [];
+  S.ecarts = []; S.decalageHorloge = null; S.dernierT = -Infinity;
+}
+
+function recevoir(m) {
+  const now = performance.now();
+  if (m.srv !== S.serveur) { reinitialiser(); S.serveur = m.srv; }   // moniteur relancé
+  else if (m.t <= S.dernierT) return;                                // déjà reçu (reconnexion)
+  S.dernierT = m.t; S.recu = now;
+  // Horloge du serveur vue d'ici : le plus petit écart récent (le message le moins retardé).
+  S.ecarts.push([now, now - m.t]);
+  while (S.ecarts.length && S.ecarts[0][0] < now - 10000) S.ecarts.shift();
+  let min = Infinity; for (const e of S.ecarts) if (e[1] < min) min = e[1];
+  S.decalageHorloge = min;
+  for (const [g, t, f] of m.ev) (S.ev[g] ??= []).push({ t, f });
+  delete m.ev;
+  S.images.push(m);
+  if (m.gen !== S.gen) { S.gen = m.gen; chargerSources(); }
+  elaguer();
+}
+
+function elaguer() {
+  const garde = S.pause ? 600000 : 35000;
+  let i = 0; while (i < S.images.length && S.images[i].t < S.dernierT - garde) i++;
+  if (i) S.images.splice(0, i);
+  for (const g of GENRES) {
+    const a = S.ev[g]; let j = 0;
+    while (j < a.length && a[j].t < S.dernierT - garde - 90000) j++;
+    if (j) a.splice(0, j);
+  }
+}
+
+function connecter() {
+  const es = new EventSource('/flux');
+  es.onmessage = e => recevoir(JSON.parse(e.data));
+}
+
+// Instant affiché (horloge du serveur) : maintenant moins le décalage d'écoute.
+function tempsAffiche() {
+  if (S.pause) return S.tvPause;
+  return performance.now() - S.decalageHorloge - S.decalage;
+}
+function indiceAvant(a, t) {
+  let lo = 0, hi = a.length - 1, r = -1;
+  while (lo <= hi) { const m = (lo + hi) >> 1; if (a[m].t <= t) { r = m; lo = m + 1; } else hi = m - 1; }
+  return r;
+}
+const imageA = t => { const i = indiceAvant(S.images, t); return i >= 0 ? S.images[i] : S.images[0]; };
+const dernierAvant = (a, t) => { const i = indiceAvant(a, t); return i >= 0 ? a[i] : null; };
+const compterEntre = (a, t0, t1) => indiceAvant(a, t1) - indiceAvant(a, t0);
+
+// ---------- Sources ----------
+async function chargerSources() {
+  try { majSources(await (await fetch('/sources')).json()); } catch { /* hors ligne : réessayé plus tard */ }
+}
+// Le rafraîchissement régulier ne touche pas à une liste en cours d'usage : la liste déroulante
+// ouverte se refermerait, les cases cochées mais pas encore écoutées seraient perdues.
+function majSources(s) {
+  S.source = s.actuelle;
+  const refs = s.actuelle.type === 'fichier' && s.actuelle.references;
+  if (refs !== S.refs) { S.refs = refs; miseEnPage(); }
+  const sel = $('#sortie');
+  if (document.activeElement !== sel) {
+    sel.replaceChildren();
+    const opt = (v, txt) => { const o = document.createElement('option'); o.value = v; o.textContent = txt; sel.append(o); return o; };
+    opt('', 'Sortie par défaut');
+    for (const x of s.sorties) opt(x.id, x.nom);
+    if (s.actuelle.type === 'sortie') sel.value = s.actuelle.id;
+    else if (s.actuelle.type === 'applis') { opt('#applis', 'Applications : ' + s.actuelle.noms.join(', ')).disabled = true; sel.value = '#applis'; }
+    else { opt('#fichier', 'Fichier : ' + s.actuelle.nom).disabled = true; sel.value = '#fichier'; }
+  }
+  const liste = $('#liste-applis');
+  const enCours = $('#applis').open && liste.dataset.rempli;
+  const choisies = new Set(enCours
+    ? [...liste.querySelectorAll('input:checked')].map(c => c.value.toLowerCase())
+    : s.actuelle.type === 'applis' ? s.actuelle.noms.map(n => n.toLowerCase()) : []);
+  // Une appli écoutée mais fermée reste dans la liste (la capture l'attend).
+  const applis = [...s.applis];
+  for (const n of choisies) if (!applis.some(a => a.exe.toLowerCase() === n)) applis.push({ exe: n, nom: n + ' (absente)', joue: false });
+  liste.replaceChildren();
+  liste.dataset.rempli = $('#applis').open ? '1' : '';
+  if (!applis.length) liste.innerHTML = '<div class="vide">Aucune application n\'a de son ouvert.</div>';
+  for (const a of applis) {
+    const l = document.createElement('label');
+    const c = document.createElement('input'); c.type = 'checkbox'; c.value = a.exe;
+    c.checked = choisies.has(a.exe.toLowerCase());
+    const n = document.createElement('span'); n.textContent = a.nom;
+    l.append(c, n);
+    if (a.joue) { const j = document.createElement('span'); j.className = 'joue'; j.textContent = '● joue'; l.append(j); }
+    liste.append(l);
+  }
+}
+async function ecouter(params) {
+  try {
+    const r = await fetch('/ecoute?' + params.toString(), { method: 'POST' });
+    if (r.ok) { $('#liste-applis').dataset.rempli = ''; majSources(await r.json()); } else alerte(await r.text());
+  } catch { alerte('moniteur injoignable'); }
+}
+// Message d'erreur montré 6 s à la place de l'état.
+function alerte(txt) { S.alerte = { txt: txt.trim(), jusqua: performance.now() + 6000 }; }
+$('#sortie').addEventListener('change', e => ecouter(new URLSearchParams({ sortie: e.target.value })));
+$('#ecouter-applis').addEventListener('click', () => {
+  const p = new URLSearchParams();
+  for (const c of document.querySelectorAll('#liste-applis input:checked')) p.append('appli', c.value);
+  if (![...p.keys()].length) p.append('sortie', $('#sortie').value.startsWith('#') ? '' : $('#sortie').value);
+  ecouter(p); $('#applis').open = false;
+});
+$('#rafraichir').addEventListener('click', chargerSources);
+$('#applis').addEventListener('toggle', e => {
+  if (e.target.open) chargerSources(); else $('#liste-applis').dataset.rempli = '';
+});
+setInterval(chargerSources, 10000);
+
+// ---------- Réglages ----------
+const decalage = $('#decalage');
+decalage.value = S.decalage;
+const majDecalage = () => { $('#decalage-val').textContent = S.decalage + ' ms'; };
+decalage.addEventListener('input', () => { S.decalage = +decalage.value; localStorage.setItem('moniteur.decalage', S.decalage); majDecalage(); });
+majDecalage();
+for (const b of document.querySelectorAll('#fenetre button')) {
+  b.setAttribute('aria-pressed', +b.dataset.ms === S.fenetre);
+  b.addEventListener('click', () => {
+    S.fenetre = +b.dataset.ms; localStorage.setItem('moniteur.fenetre', S.fenetre);
+    for (const x of document.querySelectorAll('#fenetre button')) x.setAttribute('aria-pressed', x === b);
+    b.blur();
+  });
+}
+function basculerPause() {
+  if (S.decalageHorloge == null) return;
+  S.pause = !S.pause;
+  if (S.pause) S.tvPause = performance.now() - S.decalageHorloge - S.decalage;
+  $('#pause').setAttribute('aria-pressed', S.pause);
+  $('#pause').textContent = S.pause ? 'Reprendre' : 'Pause';
+}
+$('#pause').addEventListener('click', e => { basculerPause(); e.currentTarget.blur(); });
+const THEMES = ['auto', 'sombre', 'clair'];
+let theme = localStorage.getItem('moniteur.theme') || 'auto';
+function appliquerTheme() {
+  if (theme === 'auto') document.documentElement.removeAttribute('data-theme');
+  else document.documentElement.dataset.theme = theme;
+  $('#theme').textContent = 'Thème : ' + theme;
+  lireCouleurs();
+}
+$('#theme').addEventListener('click', e => {
+  theme = THEMES[(THEMES.indexOf(theme) + 1) % THEMES.length];
+  localStorage.setItem('moniteur.theme', theme); appliquerTheme(); e.currentTarget.blur();
+});
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', lireCouleurs);
+
+// Espace : frappe ; M : marque ; P : pause. Pas dans la liste des sorties ni celle des applis.
+function clavier(e) {
+  if (e.target.closest?.('select, .popover') || e.ctrlKey || e.altKey || e.metaKey) return;
+  if (e.code === 'Space') { e.preventDefault(); if (e.type === 'keydown' && !e.repeat) frapper(); return; }
+  if (e.type !== 'keydown' || e.repeat) return;
+  if (e.code === 'KeyM') marquer();
+  else if (e.code === 'KeyP') basculerPause();
+}
+addEventListener('keydown', clavier, true);
+addEventListener('keyup', clavier, true);
+function frapper() { if (!S.pause && S.decalageHorloge != null) S.frappes.push(tempsAffiche()); }
+function marquer() { if (S.decalageHorloge != null) S.marques.push(tempsAffiche()); }
+
+$('#exporter').addEventListener('click', e => {
+  e.currentTarget.blur();
+  const t1 = tempsAffiche(), t0 = t1 - 30000;
+  const dans = a => a.filter(x => (x.t ?? x) >= t0 && (x.t ?? x) <= t1);
+  const donnees = {
+    source: S.source, decalage_ms: S.decalage, debut_ms: t0, fin_ms: t1,
+    images: dans(S.images),
+    evenements: Object.fromEntries(GENRES.map(g => [g, dans(S.ev[g])])),
+    frappes: dans(S.frappes), marques: dans(S.marques),
+  };
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(donnees)], { type: 'application/json' }));
+  const d = new Date(), z = n => String(n).padStart(2, '0');
+  a.download = `moniteur-${d.getFullYear()}${z(d.getMonth() + 1)}${z(d.getDate())}-${z(d.getHours())}${z(d.getMinutes())}${z(d.getSeconds())}.json`;
+  a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+});
+
+// ---------- Couleurs ----------
+const C = {};
+let rampe = [];
+function hex(c) { const n = parseInt(c.slice(1), 16); return [n >> 16 & 255, n >> 8 & 255, n & 255]; }
+function lireCouleurs() {
+  const cs = getComputedStyle(document.documentElement);
+  for (const k of ['surface', 'page', 'texte', 'texte2', 'grille', 'axe', 's1', 's2', 's3', 's4', 's5', 's6', 's7', 'seq1', 'seq2', 'seq3', 'bon', 'attention', 'critique'])
+    C[k] = cs.getPropertyValue('--' + k).trim();
+  // Rampe séquentielle d'une seule teinte : du fond (rien) au plus contrasté (fort).
+  const arrets = [[0, hex(C.surface)], [0.4, hex(C.seq1)], [0.75, hex(C.seq2)], [1, hex(C.seq3)]];
+  rampe = [];
+  for (let i = 0; i < 256; i++) {
+    const v = i / 255; let k = 0; while (k < arrets.length - 2 && v > arrets[k + 1][0]) k++;
+    const [a, ca] = arrets[k], [b, cb] = arrets[k + 1], u = (v - a) / (b - a);
+    rampe.push(ca.map((x, j) => Math.round(x + (cb[j] - x) * u)));
+  }
+}
+
+// ---------- Chronologie ----------
+const PISTES = [
+  { g: 'kick', nom: 'Kick', c: 's1', force: true },
+  { g: 'ref_kick', nom: 'Kick (référence)', c: 's1', ref: true },
+  { g: 'caisse', nom: 'Caisse claire', c: 's2', force: true },
+  { g: 'ref_caisse', nom: 'Caisse (référence)', c: 's2', ref: true },
+  { g: 'charleston', nom: 'Charleston', c: 's3' },
+  { g: 'temps', nom: 'Temps (spectre)', c: 's4' },
+  { g: 'pulsation', nom: 'Temps (pulsation)', c: 's5' },
+  { g: 'drop', nom: 'Drop', c: 's6' },
+  { g: 'frappe', nom: 'Tes frappes', c: 's7' },
+];
+const BANDES = [
+  { k: 'volume', nom: 'Volume' },
+  { k: 'bass', nom: 'Graves (< 150 Hz)' },
+  { k: 'mid', nom: 'Médiums' },
+  { k: 'treble', nom: 'Aigus (> 4 kHz)' },
+  { k: 'intensity', nom: 'Intensité', repere: 0.5 },
+  { k: 'centroid', nom: 'Brillance' },
+  { k: 'kick_bass', nom: 'Basse (kick)' },
+  { k: 'tempo_confidence', nom: 'Confiance du tempo', repere: 0.3 },
+  { k: 'tone_strength', nom: 'Netteté de la note' },
+  { k: 'dbfs', nom: 'Niveau (dBFS)', min: -60, max: 0, fmt: v => nf(v, 0) + ' dB' },
+];
+const ENVELOPPES = [{ k: 'kick', nom: 'Kick', c: 's1' }, { k: 'snare', nom: 'Caisse claire', c: 's2' }, { k: 'hihat', nom: 'Charleston', c: 's3' }];
+const L = { gauche: 150, droite: 78, sections: [], haut: 0, largeur: 0 };
+const toile = $('#chrono'), ctx = toile.getContext('2d');
+const hors = document.createElement('canvas'), hctx = hors.getContext('2d');
+
+function miseEnPage() {
+  L.sections = []; let y = 4;
+  const titre = (nom, droite) => { L.sections.push({ type: 'titre', nom, droite, y }); y += 22; };
+  titre('Coups et temps', 'nombre');
+  for (const p of PISTES) {
+    if (p.ref && !S.refs) continue;
+    L.sections.push({ type: 'piste', ...p, y, h: 18 }); y += 22;
+  }
+  y += 10; titre('Enveloppes d\'attaque (spectre, 0 à 1)');
+  L.sections.push({ type: 'enveloppes', y, h: 84 }); y += 92;
+  y += 10; titre('Spectre : 32 bandes mel (spectre)');
+  L.sections.push({ type: 'spectre', y, h: 128 }); y += 136;
+  y += 10; titre('Niveaux (0 à 1, relatifs au morceau)');
+  for (const b of BANDES) { L.sections.push({ type: 'bande', ...b, y, h: 24 }); y += 30; }
+  L.axe = y + 2; L.haut = y + 22;
+  redimensionner();
+}
+function redimensionner() {
+  const dpr = devicePixelRatio || 1;
+  L.largeur = toile.clientWidth;
+  toile.style.height = L.haut + 'px';
+  toile.width = Math.round(L.largeur * dpr); toile.height = Math.round(L.haut * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+addEventListener('resize', redimensionner);
+
+const mel = f => 2595 * Math.log10(1 + f / 700);
+
+function dessiner(tv) {
+  const W = S.fenetre, g0 = L.gauche, pw = L.largeur - L.gauche - L.droite, d0 = tv - W;
+  const X = t => g0 + (t - d0) / W * pw;
+  ctx.fillStyle = C.surface; ctx.fillRect(0, 0, L.largeur, L.haut);
+  ctx.font = '12px system-ui, "Segoe UI", sans-serif'; ctx.textBaseline = 'middle';
+
+  // Grille du temps (fixe : secondes avant l'instant entendu).
+  const pas = W > 8000 ? 2000 : 1000;
+  ctx.fillStyle = C.grille;
+  for (let k = 0; k <= W; k += pas) ctx.fillRect(Math.round(g0 + pw - k / W * pw), 0, 1, L.axe);
+  ctx.fillStyle = C.texte2; ctx.textAlign = 'center';
+  for (let k = 0; k <= W; k += pas) ctx.fillText(k ? '−' + k / 1000 + ' s' : 'entendu', g0 + pw - k / W * pw, L.axe + 10);
+
+  const i0 = Math.max(0, indiceAvant(S.images, d0)), i1 = indiceAvant(S.images, tv);
+  for (const s of L.sections) {
+    if (s.type === 'titre') {
+      ctx.fillStyle = C.texte; ctx.textAlign = 'left'; ctx.font = '600 12px system-ui, "Segoe UI", sans-serif';
+      ctx.fillText(s.nom, 6, s.y + 10); ctx.font = '12px system-ui, "Segoe UI", sans-serif';
+      if (s.droite) { ctx.fillStyle = C.texte2; ctx.textAlign = 'right'; ctx.fillText(s.droite, L.largeur - 6, s.y + 10); }
+    } else if (s.type === 'piste') piste(s, X, d0, tv);
+    else if (s.type === 'enveloppes') enveloppes(s, X, i0, i1, tv);
+    else if (s.type === 'spectre') spectre(s, d0, W, pw, i0, i1, tv);
+    else bande(s, X, i0, i1, tv);
+  }
+  // Marques de défaut, sur toute la hauteur.
+  ctx.fillStyle = C.texte;
+  for (const m of S.marques) {
+    if (m < d0 || m > tv) continue;
+    const x = Math.round(X(m));
+    ctx.fillRect(x, 0, 1, L.axe);
+    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x + 9, 4); ctx.lineTo(x, 8); ctx.fill();
+  }
+  ctx.fillStyle = C.axe; ctx.fillRect(g0 + pw, 0, 1, L.axe);
+  survol(tv, X, d0, W, pw);
+}
+
+function piste(s, X, d0, tv) {
+  ctx.fillStyle = C.texte2; ctx.textAlign = 'left';
+  ctx.fillStyle = C[s.c]; ctx.beginPath(); ctx.arc(12, s.y + s.h / 2, 4, 0, 7); ctx.fill();
+  ctx.fillStyle = C.texte2; ctx.fillText(s.nom, 22, s.y + s.h / 2);
+  ctx.fillStyle = C.grille; ctx.fillRect(L.gauche, s.y + s.h, L.largeur - L.gauche - L.droite, 1);
+  const liste = s.g === 'frappe' ? S.frappes.map(t => ({ t, f: 1 })) : S.ev[s.g];
+  const i = Math.max(0, indiceAvant(liste, d0));
+  ctx.fillStyle = C[s.c]; ctx.strokeStyle = C[s.c]; ctx.lineWidth = 1.5;
+  let n = 0;
+  for (let k = i; k < liste.length; k++) {
+    const e = liste[k]; if (e.t > tv) break; if (e.t < d0) continue;
+    const x = X(e.t);
+    if (s.ref) {
+      // Coup sûr : contour plein ; douteux (force 0,5) : contour pâle, moitié basse.
+      const sur = e.f >= 1; if (sur) n++;
+      ctx.globalAlpha = sur ? 1 : 0.4;
+      ctx.strokeRect(Math.round(x) - 1.75, sur ? s.y + 2.75 : s.y + s.h / 2, 4.5, sur ? s.h - 4.5 : s.h / 2 - 1.75);
+      ctx.globalAlpha = 1;
+      continue;
+    }
+    n++;
+    const h = s.force ? s.h * (0.35 + 0.65 * borne((e.f - 0.4) / 0.6, 0, 1)) : s.h;
+    ctx.beginPath(); ctx.roundRect(Math.round(x) - 1.5, s.y + s.h - h, 3, h, [1.5, 1.5, 0, 0]); ctx.fill();
+  }
+  ctx.fillStyle = C.texte2; ctx.textAlign = 'right';
+  ctx.fillText(n ? nf(n) : '', L.largeur - 6, s.y + s.h / 2);
+}
+
+function courbe(s, X, i0, i1, cle, min, max, couleur, remplir) {
+  if (i1 < i0) return;
+  const y = v => s.y + s.h - borne((v - min) / (max - min), 0, 1) * s.h;
+  ctx.beginPath();
+  for (let i = i0; i <= i1; i++) { const im = S.images[i]; const x = X(im.t); i === i0 ? ctx.moveTo(x, y(im[cle])) : ctx.lineTo(x, y(im[cle])); }
+  if (remplir) {
+    ctx.save(); ctx.lineTo(X(S.images[i1].t), s.y + s.h); ctx.lineTo(X(S.images[i0].t), s.y + s.h); ctx.closePath();
+    ctx.globalAlpha = 0.16; ctx.fillStyle = couleur; ctx.fill(); ctx.restore();
+    ctx.beginPath();
+    for (let i = i0; i <= i1; i++) { const im = S.images[i]; const x = X(im.t); i === i0 ? ctx.moveTo(x, y(im[cle])) : ctx.lineTo(x, y(im[cle])); }
+  }
+  ctx.strokeStyle = couleur; ctx.lineWidth = remplir ? 1.5 : 2; ctx.lineJoin = 'round'; ctx.stroke();
+}
+
+function enveloppes(s, X, i0, i1, tv) {
+  ctx.fillStyle = C.axe; ctx.fillRect(L.gauche, s.y + s.h, L.largeur - L.gauche - L.droite, 1);
+  ctx.fillStyle = C.grille; ctx.fillRect(L.gauche, s.y, L.largeur - L.gauche - L.droite, 1);
+  const im = imageA(tv);
+  ENVELOPPES.forEach((e, k) => {
+    const y = s.y + 14 + k * 24;
+    ctx.fillStyle = C[e.c]; ctx.fillRect(8, y - 1, 10, 2);
+    ctx.fillStyle = C.texte2; ctx.textAlign = 'left'; ctx.fillText(e.nom, 22, y);
+    ctx.textAlign = 'right'; ctx.fillText(im ? nf(im[e.k], 2) : '', L.largeur - 6, y);
+    courbe(s, X, i0, i1, e.k, 0, 1, C[e.c], false);
+  });
+}
+
+function spectre(s, d0, W, pw, i0, i1, tv) {
+  const im = imageA(tv), nb = im?.bands?.length || 32, larg = Math.max(1, Math.floor(pw));
+  if (hors.width !== larg || hors.height !== nb) { hors.width = larg; hors.height = nb; }
+  const img = hctx.createImageData(larg, nb), px = img.data;
+  let i = i0;
+  for (let x = 0; x < larg; x++) {
+    const t = d0 + (x + 0.5) / larg * W;
+    while (i < i1 && S.images[i + 1].t <= t) i++;
+    const f = S.images[i];
+    if (!f || f.t > t || t - f.t > 100) continue; // pas d'image à cet instant
+    for (let b = 0; b < nb; b++) {
+      const c = rampe[Math.round(borne(f.bands[b], 0, 1) * 255)], o = ((nb - 1 - b) * larg + x) * 4;
+      px[o] = c[0]; px[o + 1] = c[1]; px[o + 2] = c[2]; px[o + 3] = 255;
+    }
+  }
+  hctx.putImageData(img, 0, 0);
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(hors, L.gauche, s.y, pw, s.h);
+  // Repères de fréquence (échelle mel de 20 Hz à 16 kHz).
+  const m0 = mel(20), m1 = mel(16000);
+  ctx.textAlign = 'right'; ctx.fillStyle = C.texte2;
+  for (const [f, txt] of [[100, '100 Hz'], [500, '500 Hz'], [2000, '2 kHz'], [8000, '8 kHz']]) {
+    const y = s.y + s.h - (mel(f) - m0) / (m1 - m0) * s.h;
+    ctx.fillText(txt, L.gauche - 8, y); ctx.fillStyle = C.axe; ctx.fillRect(L.gauche - 5, Math.round(y), 4, 1); ctx.fillStyle = C.texte2;
+  }
+  // Bandes à l'instant, en barres.
+  if (im?.bands) {
+    const bh = s.h / nb, x0 = L.largeur - L.droite + 8, lw = L.droite - 14;
+    ctx.fillStyle = C.seq2;
+    im.bands.forEach((v, b) => ctx.fillRect(x0, s.y + s.h - (b + 1) * bh + 0.5, Math.max(0.5, borne(v, 0, 1) * lw), Math.max(1, bh - 1)));
+  }
+}
+
+function bande(s, X, i0, i1, tv) {
+  const min = s.min ?? 0, max = s.max ?? 1, pw = L.largeur - L.gauche - L.droite;
+  ctx.fillStyle = C.texte2; ctx.textAlign = 'left'; ctx.fillText(s.nom, 6, s.y + s.h / 2);
+  ctx.fillStyle = C.axe; ctx.fillRect(L.gauche, s.y + s.h, pw, 1);
+  if (s.repere != null) { ctx.fillStyle = C.grille; ctx.fillRect(L.gauche, Math.round(s.y + s.h - (s.repere - min) / (max - min) * s.h), pw, 1); }
+  courbe(s, X, i0, i1, s.k, min, max, C.texte2, true);
+  const im = imageA(tv);
+  ctx.fillStyle = C.texte; ctx.textAlign = 'right';
+  if (im) ctx.fillText(s.fmt ? s.fmt(im[s.k]) : nf(im[s.k], 2), L.largeur - 6, s.y + s.h / 2);
+}
+
+// Survol : réticule et valeurs à l'instant pointé.
+toile.addEventListener('mousemove', e => { const r = toile.getBoundingClientRect(); S.souris = { x: e.clientX - r.left, y: e.clientY - r.top }; });
+toile.addEventListener('mouseleave', () => { S.souris = null; });
+toile.addEventListener('wheel', e => {
+  if (!S.pause || !S.images.length) return;
+  e.preventDefault();
+  S.tvPause = borne(S.tvPause + Math.sign(e.deltaY) * S.fenetre * 0.08, S.images[0].t + S.fenetre * 0.5, S.dernierT);
+}, { passive: false });
+
+const NOMS_EV = { kick: 'kick', caisse: 'caisse claire', charleston: 'charleston', temps: 'temps (spectre)', pulsation: 'temps (pulsation)', drop: 'drop', ref_kick: 'kick de référence', ref_caisse: 'caisse de référence' };
+function survol(tv, X, d0, W, pw) {
+  const b = $('#bulle'), m = S.souris;
+  if (!m || m.x < L.gauche || m.x > L.gauche + pw || m.y > L.axe) { b.hidden = true; return; }
+  const t = d0 + (m.x - L.gauche) / pw * W, im = imageA(t);
+  ctx.fillStyle = C.texte; ctx.fillRect(Math.round(m.x), 0, 1, L.axe);
+  if (!im) { b.hidden = true; return; }
+  const lignes = [['volume', 'volume'], ['graves', 'bass'], ['médiums', 'mid'], ['aigus', 'treble'], ['intensité', 'intensity'], ['kick (env.)', 'kick'], ['caisse (env.)', 'snare']]
+    .map(([n, k]) => `<div><span>${n}</span><span>${nf(im[k], 2)}</span></div>`);
+  if (im.bpm > 0) lignes.push(`<div><span>tempo</span><span>${nf(im.bpm, 1)} BPM</span></div>`);
+  const proches = [];
+  for (const g of GENRES) for (const e of S.ev[g]) {
+    if (Math.abs(e.t - t) <= 40) proches.push(NOMS_EV[g] + (g.startsWith('ref_') && e.f < 1 ? ' (douteuse)' : ''));
+  }
+  for (const f of S.frappes) if (Math.abs(f - t) <= 40) proches.push('ta frappe');
+  if (proches.length) lignes.push(`<div><span>ici</span><span>${[...new Set(proches)].join(', ')}</span></div>`);
+  b.innerHTML = `<b>${signe((t - tv) / 1000, 2)} s</b>` + lignes.join('');
+  b.hidden = false;
+  const r = toile.getBoundingClientRect(), bw = b.offsetWidth;
+  b.style.left = (m.x + 16 + bw > r.width ? m.x - bw - 10 : m.x + 16) + 6 + 'px';
+  b.style.top = borne(m.y - 20, 0, L.haut - b.offsetHeight) + 10 + 'px';
+}
+
+// ---------- Indicateurs instantanés ----------
+const NOTES = ['do', 'do♯', 'ré', 'mi♭', 'mi', 'fa', 'fa♯', 'sol', 'la♭', 'la', 'si♭', 'si'];
+const NOTES_EN = ['C', 'C♯', 'D', 'E♭', 'E', 'F', 'F♯', 'G', 'A♭', 'A', 'B♭', 'B'];
+function construireRoue() {
+  const svg = $('#roue'), ns = 'http://www.w3.org/2000/svg';
+  const cercle = document.createElementNS(ns, 'circle');
+  cercle.setAttribute('r', 38); cercle.setAttribute('fill', 'none'); cercle.setAttribute('stroke', 'var(--grille)'); cercle.setAttribute('stroke-width', 2);
+  svg.append(cercle);
+  for (let k = 0; k < 12; k++) {
+    const a = k / 12 * 2 * Math.PI, t = document.createElementNS(ns, 'text');
+    t.setAttribute('x', (Math.sin(a) * 51).toFixed(1)); t.setAttribute('y', (-Math.cos(a) * 51).toFixed(1));
+    t.textContent = NOTES[(k * 7) % 12]; t.dataset.k = k; svg.append(t);
+  }
+  const aiguille = document.createElementNS(ns, 'line');
+  aiguille.id = 'aiguille'; aiguille.setAttribute('stroke', 'var(--texte)'); aiguille.setAttribute('stroke-width', 2.5); aiguille.setAttribute('stroke-linecap', 'round');
+  const centre = document.createElementNS(ns, 'circle'); centre.setAttribute('r', 3); centre.setAttribute('fill', 'var(--texte)');
+  svg.append(aiguille, centre);
+}
+
+function lampe(g, tv, tau) {
+  const e = dernierAvant(S.ev[g], tv);
+  return e ? e.f * Math.exp(-(tv - e.t) / tau) : 0;
+}
+function couverture(tv) { return S.images.length ? Math.min(60000, tv - S.images[0].t) : 0; }
+
+function instant(f, tv) {
+  const couvert = couverture(tv);
+  for (const pad of document.querySelectorAll('.pad')) {
+    const g = pad.dataset.genre;
+    pad.querySelector('.lampe').style.setProperty('--a', lampe(g, tv, g === 'drop' ? 1500 : 140).toFixed(3));
+    if (g === 'drop') {
+      const e = dernierAvant(S.ev.drop, tv);
+      pad.querySelector('.taux').textContent = nf(f.drops);
+      pad.querySelector('.total').textContent = e ? `dernier il y a ${nf((tv - e.t) / 1000, 0)} s` : 'aucun';
+      continue;
+    }
+    const n = compterEntre(S.ev[g], tv - couvert, tv);
+    pad.querySelector('.taux').textContent = couvert > 5000 ? nf(n / couvert * 60000) : '—';
+    pad.querySelector('.total').textContent = nf({ kick: f.kicks, caisse: f.snares, charleston: f.hihats }[g]) + ' en tout';
+  }
+  // Tempo.
+  $('#bpm').textContent = f.bpm > 0 ? nf(f.bpm, 1) : '—';
+  $('#confiance').style.width = borne(f.tempo_confidence, 0, 1) * 100 + '%';
+  $('#confiance-v').textContent = nf(f.tempo_confidence, 2);
+  $('#puls').textContent = f.puls_bpm ? nf(f.puls_bpm, 1) + ' BPM' : '—';
+  $('#relais').classList.toggle('actif', f.relais);
+  const pos = (el, phase, r) => {
+    const a = phase * 2 * Math.PI; el.setAttribute('cx', (Math.sin(a) * r).toFixed(2)); el.setAttribute('cy', (-Math.cos(a) * r).toFixed(2));
+  };
+  pos($('#point-s'), f.bpm > 0 ? f.beat_phase : 0, 40);
+  $('#point-s').setAttribute('opacity', f.bpm > 0 ? 1 : 0.25);
+  pos($('#point-p'), f.puls_phase ?? 0, 28);
+  $('#point-p').setAttribute('opacity', f.puls_phase != null ? 1 : 0.25);
+  $('#eclair').setAttribute('opacity', lampe('temps', tv, 150).toFixed(3));
+  $('#eclair-p').setAttribute('opacity', lampe('pulsation', tv, 150).toFixed(3));
+  frappesStats(tv);
+  // Note dominante.
+  const k = Math.round(f.tone * 12) % 12;
+  for (const t of document.querySelectorAll('#roue text')) t.classList.toggle('choisie', +t.dataset.k === k && f.tone_strength > 0.05);
+  const a = f.tone * 2 * Math.PI, r = 8 + 28 * borne(f.tone_strength, 0, 1), ag = $('#aiguille');
+  ag.setAttribute('x2', (Math.sin(a) * r).toFixed(2)); ag.setAttribute('y2', (-Math.cos(a) * r).toFixed(2));
+  $('#note').textContent = f.tone_strength > 0.05 ? NOTES[(k * 7) % 12] : '—';
+  $('#nettete').textContent = nf(f.tone_strength, 2);
+  $('#brillance').textContent = nf(f.centroid, 2);
+  // Basse.
+  if (f.pitch > 0) {
+    const midi = 69 + 12 * Math.log2(f.pitch / 440), n = Math.round(midi), cl = ((n % 12) + 12) % 12;
+    $('#basse-note').textContent = NOTES[cl];
+    $('#basse-hz').textContent = `${NOTES_EN[cl]}${Math.floor(n / 12) - 1} · ${nf(f.pitch, 1)} Hz · ${signe(Math.round((midi - n) * 100))} cents`;
+  } else { $('#basse-note').textContent = '—'; $('#basse-hz').textContent = 'hauteur inconnue'; }
+  $('#basse-niveau').style.width = borne(f.kick_bass, 0, 1) * 100 + '%';
+  $('#basse-v').textContent = nf(f.kick_bass, 2);
+  // Niveaux.
+  const db = (id, v) => { $('#' + id).style.width = borne((v + 60) / 60, 0, 1) * 100 + '%'; $('#' + id + '-v').textContent = v > -119 ? nf(v, 0) + ' dB' : '−∞'; };
+  const fichier = S.source?.type === 'fichier';
+  db('g', fichier ? -120 : f.gauche); db('d', fichier ? -120 : f.droite); db('m', f.dbfs);
+  const ecart = f.gauche - f.droite;
+  $('#balance').textContent = fichier ? 'fichier mono : pas de stéréo'
+    : f.dbfs < -90 ? 'rien ne joue' : Math.abs(ecart) < 1.5 ? 'son centré' : `plus fort à ${ecart > 0 ? 'gauche' : 'droite'} de ${nf(Math.abs(ecart), 1)} dB`;
+}
+
+function frappesStats(tv) {
+  const f = S.frappes.filter(t => t > tv - 30000);
+  const iv = []; for (let i = Math.max(1, f.length - 8); i < f.length; i++) { const d = f[i] - f[i - 1]; if (d > 250 && d < 2000) iv.push(d); }
+  $('#frappes').textContent = iv.length >= 2 ? nf(60000 / mediane(iv), 1) + ' BPM' : '—';
+  // Écart de chaque frappe au temps détecté le plus proche (moins d'une demi-période).
+  const demi = iv.length >= 2 ? mediane(iv) / 2 : 250;
+  const ecarts = g => f.map(t => { let best = null; for (const e of S.ev[g]) { const d = t - e.t; if (Math.abs(d) <= demi && (best == null || Math.abs(d) < Math.abs(best))) best = d; } return best; }).filter(d => d != null);
+  const et = ecarts('temps'), ek = ecarts('kick');
+  const txt = [];
+  if (et.length >= 3) txt.push(`${signe(Math.round(mediane(et)))} ms des temps`);
+  if (ek.length >= 3) txt.push(`${signe(Math.round(mediane(ek)))} ms des kicks`);
+  $('#ecart').textContent = txt.length ? 'écart médian : ' + txt.join(', ') : f.length ? '' : 'frappe Espace sur les temps';
+  $('#ecart').title = 'Écart médian de tes frappes au temps ou au kick détecté le plus proche : positif = tu frappes après la détection.';
+}
+
+// ---------- Tableau des valeurs (vue texte de tout ce qui est tracé) ----------
+const TABLEAU = [
+  ['spectre (Prisme, Horizon)', [
+    ['volume', 'niveau global, relatif au morceau'], ['bass', 'graves < 150 Hz'], ['mid', 'médiums'], ['treble', 'aigus > 4 kHz'],
+    ['kick', 'enveloppe du kick'], ['snare', 'enveloppe de la caisse claire'], ['hihat', 'enveloppe du charleston'],
+    ['kicks', 'kicks (compteur)'], ['snares', 'caisses claires (compteur)'], ['hihats', 'charlestons (compteur)'], ['beats', 'temps (compteur)'],
+    ['bpm', 'tempo, 0 si inconnu'], ['beat_phase', 'position dans le temps (0 = sur le temps)'], ['tempo_confidence', 'confiance (> 0,3 = rythme net)'],
+    ['intensity', 'intensité (0,5 = habituelle, > 0,7 = refrain)'], ['drops', 'drops (compteur)'], ['centroid', 'brillance du timbre'],
+    ['tone', 'note dominante (cycle des quintes)'], ['tone_strength', 'netteté de la note'], ['silent', 'silence'], ['kick_bass', 'basse lissée du détecteur'],
+  ]],
+  ['kick et pulsation (Essaim)', [
+    ['pitch', 'hauteur de la basse (Hz)'], ['puls_bpm', 'tempo des kicks'], ['puls_phase', 'phase du temps des kicks'], ['relais', 'relais sans kick depuis 2 s'],
+  ]],
+  ['capture', [
+    ['gauche', 'canal gauche (dBFS)'], ['droite', 'canal droit (dBFS)'], ['dbfs', 'niveau mono (dBFS)'], ['repli', 'repli sur toute la sortie'],
+  ]],
+];
+const cellules = {};
+function construireTableau() {
+  const div = $('#valeurs');
+  for (const [titre, lignes] of TABLEAU) {
+    const t = document.createElement('table');
+    t.innerHTML = `<tr class="groupe-t"><td colspan="3">${titre}</td></tr>` +
+      lignes.map(([k, d]) => `<tr><td><code>${k}</code></td><td>${d}</td><td class="v" data-k="${k}">—</td></tr>`).join('');
+    div.append(t);
+  }
+  for (const td of div.querySelectorAll('td.v')) cellules[td.dataset.k] = td;
+}
+function majTableau(f) {
+  for (const [k, td] of Object.entries(cellules)) {
+    const v = f[k];
+    td.textContent = typeof v === 'boolean' ? (v ? 'oui' : 'non') : v == null ? '—'
+      : Number.isInteger(v) && ['kicks', 'snares', 'hihats', 'beats', 'drops'].includes(k) ? nf(v) : nf(v, Math.abs(v) >= 100 ? 1 : 3);
+  }
+}
+
+// ---------- État et boucle d'affichage ----------
+function etat(f) {
+  const e = $('#etat'), silence = performance.now() - S.recu;
+  let txt, c;
+  if (S.alerte && performance.now() < S.alerte.jusqua) { txt = S.alerte.txt; c = 'var(--critique)'; }
+  else if (S.decalageHorloge == null || silence > 1500) { txt = S.decalageHorloge == null ? 'Connexion…' : 'Aucune image : moniteur arrêté ?'; c = 'var(--critique)'; }
+  else if (f?.fin) { txt = 'Fin du fichier'; c = 'var(--texte2)'; }
+  else if (f?.repli) { txt = 'Repli : toute la sortie'; c = 'var(--attention)'; }
+  else if (S.pause) { txt = 'En pause'; c = 'var(--texte2)'; }
+  else if (f?.silent) { txt = 'Silence'; c = 'var(--texte2)'; }
+  else { txt = 'En direct'; c = 'var(--bon)'; }
+  if (e.textContent !== txt) e.textContent = txt;
+  e.style.setProperty('--c', c);
+}
+
+function boucle() {
+  requestAnimationFrame(boucle);
+  const tv = S.decalageHorloge == null ? 0 : tempsAffiche();
+  const f = S.images.length ? imageA(tv) : null;
+  etat(f);
+  if (!f) return;
+  instant(f, tv);
+  dessiner(tv);
+  if (performance.now() - S.dernierTableau > 100) { majTableau(f); S.dernierTableau = performance.now(); }
+}
+
+construireRoue();
+construireTableau();
+appliquerTheme();
+miseEnPage();
+connecter();
+chargerSources();
+requestAnimationFrame(boucle);
+</script>
+</body>
+</html>

@@ -207,6 +207,43 @@ annoncé moins souvent).
 
 Coût : l'analyse passe de 0,17 % à 0,40 % d'un cœur (Prisme ; Horizon faisait déjà tourner les deux).
 
+## Moniteur en direct (`--example moniteur`)
+
+```
+cargo run --release --example moniteur                                   # sortie par défaut, ouvre le navigateur
+cargo run --release --example moniteur -- --fichier <morceau.f32>        # morceau du banc, sans le son
+cargo run --release --example moniteur -- --port 8770 --pas-de-navigateur
+```
+
+Une page web locale (`http://127.0.0.1:8770/`, rien n'est écouté ailleurs que sur 127.0.0.1) affiche en direct
+tout ce que calcule la bibliothèque sur le son écouté, pour juger à l'oreille si l'analyse suit la musique :
+
+- ce que voient Prisme et Horizon : `spectre` à 60 images par seconde (bandes mel, graves, médiums, aigus,
+  volume, enveloppes et compteurs du kick, de la caisse claire et du charleston, temps, tempo, confiance et
+  phase, intensité, drops, brillance, note dominante, basse) ;
+- ce que voit Essaim : `kick` (coups et leur force, hauteur de la basse) et `pulsation` (tempo des kicks,
+  phase, relais) ;
+- la capture : niveaux gauche et droite, niveau en dBFS, repli de l'écoute par application.
+
+Une chronologie qui défile aligne sur le même axe les coups, les temps, les enveloppes, le spectre et les
+niveaux ; un tableau donne chaque valeur à l'instant affiché. La page choisit la sortie ou les applications
+écoutées (`capture::sorties`, `capture::applis_sonores_detail`).
+
+Pour juger : **Décalage** retarde l'affichage de la latence de la sortie (casque Bluetooth : 150 à 250 ms) ;
+<kbd>Espace</kbd> frappe les temps (tempo frappé, écart médian de chaque frappe au temps et au kick détectés
+les plus proches) ; <kbd>M</kbd> marque un défaut ; <kbd>P</kbd> met en pause (la molette remonte le temps) ;
+**Exporter** enregistre les 30 dernières secondes affichées en JSON (images, coups, frappes, marques). Les
+coups sont placés à l'instant où le détecteur les reconnaît, 20 à 30 ms après l'attaque : le moment où les
+applications réagissent.
+
+`--fichier` rejoue un morceau du banc (`<nom>.f32`, voir « Données ») en temps réel sans le faire entendre,
+avec ses coups de référence (`<nom>.kicks`, `<nom>.caisses`) en creux sous les pistes du kick et de la caisse
+claire : de quoi voir où le détecteur manque ou invente un coup.
+
+Le moniteur fait tourner `spectre` et, à part, un `kick` sur les mêmes échantillons (mêmes coups, datés à
+2,7 ms près au lieu de l'image de 16,7 ms) avec sa `pulsation`. Aucune dépendance ajoutée : serveur HTTP et
+JSON écrits avec la bibliothèque standard (`examples/moniteur/`).
+
 ## Vérification
 
 ```
