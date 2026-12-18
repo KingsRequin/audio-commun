@@ -1,5 +1,5 @@
 //! Banc d'essai du kick sur de vrais morceaux annotés :
-//! `cargo run --release --example kick_bench -- <dossier> [sensibilité=5] [délai=0.1] [-v] [--spectre] [--detail <fichier.tsv>]`.
+//! `cargo run --release --example kick_bench -- <dossier> [sensibilité=5] [délai=0.1] [-v] [--spectre] [--detail <fichier.tsv>] [--gain <dB>]`.
 //!
 //! Le dossier contient, pour chaque morceau, `<nom>.f32` (mono, f32 petit-boutiste, 48 kHz) et
 //! `<nom>.kicks` (un instant de kick en secondes par ligne, la référence). `scripts/kick_bench.py`
@@ -23,6 +23,8 @@
 //!
 //! `--detail` écrit une ligne par morceau et par détecteur (trouvés, annoncés, attendus, durée), dans le
 //! format de `kick_modele.py valider --detail` : de quoi regrouper les résultats par style de musique.
+//!
+//! `--gain <dB>` rejoue les morceaux plus bas (volume d'écoute : `--gain -36`).
 
 use audio_commun::kick::Analyzer;
 use std::io::Write;
@@ -147,14 +149,17 @@ fn main() -> std::io::Result<()> {
     let verbose = args.iter().any(|a| a == "-v");
     let spectre = args.iter().any(|a| a == "--spectre");
     let detail_at = args.iter().position(|a| a == "--detail");
+    let gain_at = args.iter().position(|a| a == "--gain");
+    let gain = gain_at.and_then(|g| args.get(g + 1)).and_then(|v| v.parse::<f32>().ok()).map_or(1.0, |db| 10f32.powf(db / 20.0));
+    let with_value = |i: usize| [detail_at, gain_at].into_iter().flatten().any(|o| i == o || i == o + 1);
     let pos: Vec<&String> = args
         .iter()
         .enumerate()
-        .filter(|&(i, a)| a != "-v" && a != "--spectre" && detail_at.is_none_or(|d| i != d && i != d + 1))
+        .filter(|&(i, a)| a != "-v" && a != "--spectre" && !with_value(i))
         .map(|(_, a)| a)
         .collect();
     let Some(dir) = pos.first() else {
-        eprintln!("usage : kick_bench <dossier> [sensibilité=5] [délai=0.1] [-v] [--spectre] [--detail <fichier.tsv>]");
+        eprintln!("usage : kick_bench <dossier> [sensibilité=5] [délai=0.1] [-v] [--spectre] [--detail <fichier.tsv>] [--gain <dB>]");
         std::process::exit(2);
     };
     let mut detail = match detail_at.and_then(|d| args.get(d + 1)) {
@@ -185,7 +190,7 @@ fn main() -> std::io::Result<()> {
     for name in &names {
         let base = Path::new(dir.as_str()).join(name);
         let bytes = std::fs::read(base.with_extension("f32"))?;
-        let samples: Vec<f32> = bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+        let samples: Vec<f32> = bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]) * gain).collect();
         let refs = read_times(&base.with_extension("kicks"))?;
         let start = std::time::Instant::now();
         let (hits, snares) = if spectre { detect_spectre(&samples) } else { detect(&samples, sens, gap) };
