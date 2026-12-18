@@ -1,7 +1,7 @@
 # audio-commun
 
 *Windows sound capture (WASAPI loopback) and music analysis (spectrum, onsets, tempo, low-latency
-kick and snare detection), shared by [Horizon](https://github.com/KingsRequin/horizon),
+kick, snare and hi-hat detection), shared by [Horizon](https://github.com/KingsRequin/horizon),
 [Essaim](https://github.com/KingsRequin/essaim) and Prisme. Documentation in French below.
 License: [MIT](LICENSE).*
 
@@ -12,8 +12,8 @@ captures quasi identiques, deux analyses spectrales qui divergeaient).
 | Module | Feature | Contenu | Utilisé par |
 |---|---|---|---|
 | `capture` | `capture` | Loopback WASAPI de la sortie par défaut, d'une sortie choisie ou de certaines applications (0.7.0), mode événement, mono, MMCSS « Pro Audio », relance si la sortie change, silence injecté | les trois |
-| `spectre` | `spectre` | FFT : bandes mel, graves/médiums/aigus, charleston, tempo + PLL, intensité, drops, tonalité ; kick et caisse claire repris de `kick` (0.6.0) ; `spectre::start` = capture + analyse à cadence fixe | Prisme, Horizon |
-| `kick` | (toujours) | Grosse caisse et caisse claire à 15–30 ms de délai (biquads sur 10 bandes, un petit réseau récurrent pour le contexte et de petits réseaux de décision, appris, sans FFT), niveau et hauteur de la basse | Essaim, et `spectre` |
+| `spectre` | `spectre` | FFT : bandes mel, graves/médiums/aigus, tempo + PLL, intensité, drops, tonalité ; kick et caisse claire (0.6.0) et charleston (0.8.0) repris de `kick` ; `spectre::start` = capture + analyse à cadence fixe | Prisme, Horizon |
+| `kick` | (toujours) | Grosse caisse, caisse claire et charleston à 15–30 ms de délai (biquads sur 10 bandes, un petit réseau récurrent pour le contexte et de petits réseaux de décision, appris, sans FFT), niveau et hauteur de la basse | Essaim, et `spectre` |
 | `pulsation` | (toujours) | Tempo (BPM) et phase du temps d'après les seuls instants des kicks, sans FFT ; relais pendant un passage sans kick | Essaim |
 
 Chaque application garde **sa propre capture** : faire passer l'analyse d'un processus à l'autre ajouterait
@@ -24,8 +24,8 @@ négligeable (une capture loopback lit le mélange déjà calculé par Windows).
 
 ```toml
 # Cargo.toml de l'application
-audio-commun = { git = "https://github.com/KingsRequin/audio-commun", tag = "v0.7.0" }  # tout
-audio-commun = { git = "https://github.com/KingsRequin/audio-commun", tag = "v0.7.0", default-features = false, features = ["capture"] }  # Essaim
+audio-commun = { git = "https://github.com/KingsRequin/audio-commun", tag = "v0.8.0" }  # tout
+audio-commun = { git = "https://github.com/KingsRequin/audio-commun", tag = "v0.8.0", default-features = false, features = ["capture"] }  # Essaim
 ```
 
 Pour la modifier en même temps qu'une application, la cloner à côté et la désigner dans le
@@ -166,8 +166,9 @@ graves de 40 à 120 Hz, des médiums de 1,5 à 5 kHz, au-dessus d'un seuil adapt
 tourner le détecteur appris de `kick` sur les mêmes échantillons : `kicks`, `snares`, leurs enveloppes
 (`kick`, `snare`) et `kick_hits` en viennent. La force d'un coup (0,4 à 1, valeur à laquelle saute
 l'enveloppe) est l'assurance du réseau qui l'a reconnu (`kick::Analyzer::kick_force`, `caisse_force`) : un
-coup douteux s'allume moins qu'un coup franc. Le charleston reste au flux spectral. `Options::kick` n'a
-plus d'effet (le détecteur tourne toujours).
+coup douteux s'allume moins qu'un coup franc. Le charleston est resté au flux des aigus jusqu'à la
+0.7.5 ; il vient lui aussi du détecteur appris depuis la 0.8.0 (`hihats`, `hihat` : voir « Charleston »).
+`Options::kick` n'a plus d'effet (le détecteur tourne toujours).
 
 Mesuré le 2026-11-23 (`kick_bench --spectre` juge les compteurs de `spectre`), F1 kick / caisse claire, puis
 faux coups par minute :
@@ -237,8 +238,9 @@ coups sont placés à l'instant où le détecteur les reconnaît, 20 à 30 ms ap
 applications réagissent.
 
 `--fichier` rejoue un morceau du banc (`<nom>.f32`, voir « Données ») en temps réel sans le faire entendre,
-avec ses coups de référence (`<nom>.kicks`, `<nom>.caisses`) en creux sous les pistes du kick et de la caisse
-claire : de quoi voir où le détecteur manque ou invente un coup.
+avec ses coups de référence (`<nom>.kicks`, `<nom>.caisses`, `<nom>.charlestons`, et leurs `_doute` en pâle)
+en creux sous les pistes du kick, de la caisse claire et du charleston : de quoi voir où le détecteur manque
+ou invente un coup.
 
 Le moniteur fait tourner `spectre` et, à part, un `kick` sur les mêmes échantillons (mêmes coups, datés à
 2,7 ms près au lieu de l'image de 16,7 ms) avec sa `pulsation`. Aucune dépendance ajoutée : serveur HTTP et
@@ -260,13 +262,15 @@ de chacune) : les tests de la bibliothèque ne remplacent pas un essai en musiqu
 Détails de la méthode en tête de `src/kick.rs`. En résumé : 10 bandes fines (deux par bande large : sub,
 90–200 Hz, 200 Hz–1 kHz, 1–4 kHz, aigus) suivies tous les 5 ms, attaques candidates sur les pics de montée
 d'énergie des bandes larges, jugées 10, 20 et 30 ms après l'attaque par trois petits réseaux (32 neurones)
-pour le kick et trois pour la caisse claire (et les claps). Chaque réseau lit la forme de l'attaque **et le
+pour le kick, trois pour la caisse claire (et les claps) et, depuis la 0.8.0, trois pour le charleston.
+Chaque réseau lit la forme de l'attaque **et le
 contexte** : l'état d'un petit réseau récurrent (GRU de 48) qui écoute les niveaux des bandes à chaque pas
 et retient ce qui précède (rythme, coups récents, nature du son : musique, voix seule, basse tenue). Une
 attaque peut être kick et caisse claire à la fois. La sensibilité règle le dernier seuil du kick ; sans kick
-depuis 4 s, le premier doit être franc ; après 2 s de silence, le contexte est oublié. Tout est mesuré par
+depuis 4 s, le premier doit être franc, et sans aucun coup depuis 4 s, la première caisse claire aussi
+(0.8.0) ; après 2 s de silence, le contexte est oublié. Tout est mesuré par
 rapport au niveau récent du morceau, seuil de silence compris : le volume d'écoute ne change rien (0.5.0).
-`Analyzer::kicks` et `Analyzer::caisses` comptent les coups reconnus.
+`Analyzer::kicks`, `Analyzer::caisses` et `Analyzer::charlestons` comptent les coups reconnus.
 
 Le modèle est appris sur des morceaux de 42 styles et se juge style par style (« Par style ») : il sert à
 tout le monde, pas aux goûts de son auteur.
@@ -467,6 +471,130 @@ kicks, 0,1 s par défaut, les réunit) ; les sons graves et percutants sans batt
 bluegrass, kalimba grave, tonnerre), encore pris pour des kicks ; un charleston fort frappé exactement avec
 un kick long (808), parfois compté comme caisse claire.
 
+### Charleston (0.8.0)
+
+Jusqu'à la 0.7.5, `spectre` annonçait un charleston à chaque montée du flux des aigus (8 à 16 kHz)
+au-dessus d'un seuil adaptatif : une attaque de piano, une consonne, un archet ou de la pluie y suffisaient,
+si bien qu'il en annonçait environ 170 par minute sur toute musique, batterie ou pas, passages calmes
+compris (l'intro au piano sur une basse « prise pour des charlestons »). Des mesures simples (part des
+aigus, platitude du spectre, aigus par rapport au niveau du morceau) n'y suffisent pas : la meilleure
+combinaison gardait 74 % des vrais charlestons pour 11 % des faux des sons sans batterie. Comme pour le
+kick, il faut le contexte.
+
+Le charleston est donc devenu le troisième détecteur du modèle appris (`Analyzer::charlestons`,
+`charleston_force`) : trois petits réseaux de plus sur les mêmes candidats, les mêmes mesures et le même
+contexte (97 à 98 % des charlestons de référence tombent sur un candidat). Il est appris après les deux
+autres, GRU et réseaux du kick et de la caisse claire figés (`--fige`) : leurs poids sont ceux de la 0.7.5,
+et les kicks restent les mêmes au coup près (`kick_bench` le vérifie sur tous les jeux ; la caisse claire
+change seulement par la règle des passages calmes, plus bas). `spectre` en tire `hihats` et
+l'enveloppe `hihat` (force 0,4 à 1, comme le kick et la caisse claire) ; le flux des aigus est retiré. Calcul
+(un cœur, 107 morceaux, deux mesures) : 0,26 → 0,28 % pour `kick`, 0,42–0,43 → 0,43–0,44 % pour `spectre`.
+
+Références : charlestons (note 42) d'ADTOF en consensus entre la batterie séparée par Demucs et le mélange
+(`kick_bench.py charleston`) ; vus d'une seule écoute, ou cymbales (note 49) : douteux, ni justes ni faux.
+Pour MDB Drums, les annotations humaines (charleston sûr, cymbales douteuses). Face à elles, les charlestons
+sûrs d'ADTOF ont une précision de 0,92 et un rappel de 0,76 (0,85 avec les douteux). Les sons sans batterie
+n'ont aucun charleston.
+
+Mesuré le 2026-12-18 : le flux de la 0.7.5 (`calme_bench --charleston`), le détecteur appris en validation
+croisée (5 groupes : chaque morceau jugé par un modèle qui ne l'a pas appris) et le modèle livré, qui a
+appris ces morceaux. Précision / rappel / F1, puis faux charlestons par minute :
+
+| | Flux des aigus (0.7.5) | Appris, validation croisée | Appris, modèle livré |
+|---|---|---|---|
+| 107 morceaux de l'auteur | 0,43 / 0,66 / 0,52 | 0,74 / 0,77 / 0,75 | 0,76 / 0,79 / 0,78 |
+| 93 morceaux variés | 0,52 / 0,66 / 0,59 | 0,79 / 0,77 / 0,78 | 0,82 / 0,80 / 0,81 |
+| MDB Drums (annotations humaines) | 0,66 / 0,75 / 0,70 | 0,82 / 0,81 / 0,81 | 0,86 / 0,85 / 0,86 |
+| 277 morceaux de 42 styles | 0,51 / 0,69 / 0,59 | 0,78 / 0,74 / 0,76 | 0,82 / 0,78 / 0,80 |
+| 59 sons sans batterie (voix, piano, cordes…) | 173 | 0,5 | 0,5 |
+| 31 autres sons sans batterie (chœurs, kora, orage…) | 174 | 9,7 | 8,2 |
+
+Délai médian : 30 ms (17 ms pour le flux, qui n'attendait rien). Sur les 31 autres sons, l'essentiel des
+faux charlestons vient d'un seul, un banjo et un violon de bluegrass (232 par minute en validation
+croisée) ; puis des dialogues de film, une kalimba et des commentaires de jeu (13 à 18 par minute).
+Ajouter la boîte à rythmes de synthèse à 0,25 (étiquettes exactes) ne change rien (F1 à ±0,004 par jeu ;
+0,7 et 10,5 faux par minute au lieu de 0,5 et 9,7 sans batterie) : elle n'est pas utilisée pour le
+charleston. Volume d'écoute : F1 0,81 à 0 et -24 dB, 0,80 à -48 dB (93 morceaux variés) ; à -30 dB, 0,7 et
+9,4 faux par minute sur les sons sans batterie.
+
+Par style, F1 du flux de la 0.7.5 et du détecteur appris en validation croisée :
+
+| Style | Flux (0.7.5) | Appris (0.8.0) |
+|---|---|---|
+| Afrobeat, afrobeats | 0,57 | 0,61 |
+| Batterie seule (solos) | 0,50 | 0,76 |
+| Blues | 0,55 | 0,65 |
+| Bollywood, musique indienne | 0,61 | 0,79 |
+| Breakbeat, UK garage, jungle | 0,69 | 0,87 |
+| Celtique, flamenco | 0,42 | 0,65 |
+| Country | 0,54 | 0,68 |
+| Disco | 0,73 | 0,77 |
+| Dubstep, bass music | 0,63 | 0,75 |
+| Folk | 0,04 | 0,17 |
+| Funk | 0,81 | 0,78 |
+| Gospel | 0,54 | 0,89 |
+| House | 0,67 | 0,90 |
+| Indus, eurodance | 0,51 | 0,68 |
+| Jazz : ballades | 0,17 | 0,56 |
+| Jazz : bebop, hard bop | 0,24 | 0,30 |
+| Jazz : swing, big band | 0,21 | 0,50 |
+| Jazz moderne, fusion | 0,56 | 0,66 |
+| K-pop, J-pop, mandopop | 0,66 | 0,83 |
+| Metal | 0,43 | 0,46 |
+| Musique brésilienne | 0,66 | 0,72 |
+| Musique de film et de jeu | 0,29 | 0,69 |
+| Orient, Balkans | 0,73 | 0,91 |
+| Percussions seules | 0,41 | 0,76 |
+| Pop latine, reggaeton | 0,32 | 0,54 |
+| Pop rock | 0,51 | 0,74 |
+| Punk | 0,58 | 0,70 |
+| R&B | 0,64 | 0,78 |
+| Rap boom bap | 0,60 | 0,70 |
+| Reggae, dub, ska, dancehall | 0,77 | 0,80 |
+| Rock classique | 0,68 | 0,82 |
+| Rock indépendant | 0,67 | 0,79 |
+| Rock progressif | 0,59 | 0,78 |
+| Salsa, musique cubaine | 0,27 | 0,61 |
+| Soul | 0,70 | 0,73 |
+| Synthpop, new wave | 0,71 | 0,88 |
+| Techno | 0,48 | 0,63 |
+| Trance | 0,66 | 0,81 |
+| Trap, drill | 0,65 | 0,83 |
+| Trip-hop, lo-fi | 0,75 | 0,82 |
+| Variété française | 0,49 | 0,77 |
+| Électronique expérimentale | 0,42 | 0,63 |
+| **Ensemble** (277 morceaux) | 0,59 | 0,76 |
+
+Seul le funk perd (0,81 → 0,78) : ses doubles croches serrées allaient au flux, qui annonçait tout. Les
+plus faibles le restent : jazz acoustique (le charleston effleuré, la ride que la référence tient pour
+douteuse), folk (0,17) et metal (0,46). En folk et dans une partie du metal, la référence n'a presque
+aucun charleston (Ho Hey, des Lumineers : aucun ; The Trooper, d'Iron Maiden : 3) quand le détecteur
+annonce 60 à 150 coups par minute : reste à écouter s'il s'agit de tambourin et de cymbales (justes pour
+des lumières) ou de vrais faux coups.
+
+**Passages calmes** (`calme_bench --calme`) : intros, ponts et fins des 371 vrais morceaux où aucune
+référence (sûre ou douteuse, kick, caisse claire, charleston ou cymbale) ne tombe pendant au moins 5 s,
+jugés de 0,5 s après le dernier coup à 0,5 s avant le suivant (193 minutes). Coups annoncés par minute :
+
+| | 0.7.5 | 0.8.0 |
+|---|---|---|
+| Charlestons | 148 | 1,9 |
+| Caisses claires | 1,1 | 0,9 |
+| Kicks | 1,0 | 1,0 |
+| Temps de `spectre` sans tempo | 0,1 | 0,1 |
+
+La caisse claire suit maintenant la règle du kick : quand aucun coup (kick, caisse claire, charleston)
+n'a été reconnu depuis 4 s, la première doit être franche (seuils relevés de 1,5 en logit). Fausses
+caisses claires : 1,1 → 0,9 par minute dans les passages calmes, 0,47 → 0,37 et 1,71 → 1,33 sur les deux
+jeux de sons sans batterie ; F1 de la caisse claire au banc : 0,819 → 0,818 (auteur), 0,851 (variés,
+inchangé), 0,651 → 0,649 (MDB), 0,798 → 0,797 (styles), 0,733 → 0,730, 0,690 → 0,688 et 0,623 → 0,621
+(remixages d'essai). Par style, −0,004 à +0,003, sauf les ballades de jazz (0,49 → 0,43 : la caisse claire
+aux balais y est si rarement reconnue que 4 s passent souvent sans aucun coup), le swing (−0,016)
+et la salsa (−0,012).
+Relevée dès 4 s sans caisse claire, comme le kick, elle écartait deux fois plus de fausses caisses claires
+(0,5 par minute dans les passages calmes) mais coûtait 0,15 aux ballades de jazz, 0,09 à la salsa et 0,02
+à 0,04 au bebop, au swing, à la musique brésilienne et à la trap : non retenu.
+
 ### Données
 
 Hors du dépôt (droits des morceaux) ; tout se refait avec les scripts.
@@ -508,10 +636,16 @@ Hors du dépôt (droits des morceaux) ; tout se refait avec les scripts.
   ne sont jamais joués. `<nom>_v0.sons` nomme les sons de chaque extrait.
 - **Sons sans batterie** : voix parlée et chantée, chœurs, piano, clavecin, orgue, accordéon, cordes,
   guitare, contrebasse, kora, sitar, didgeridoo, ASMR, nappes, pluie, orage, train, foule (fichiers `.kicks`
-  et `.caisses` vides) : tout coup y est faux. 59 sons depuis la 0.4.0, 31 de plus en 0.5.0.
+  et `.caisses` vides, `.charlestons` aussi depuis la 0.8.0) : tout coup y est faux. 59 sons depuis la
+  0.4.0, 31 de plus en 0.5.0.
 - **Boîte à rythmes de synthèse** (`kick_modele.py synth`) : les cas que la vraie musique montre peu ou
   étiquette mal : kick de sinus pur, kick long qui ondule (808), caisses claires seules, roulements de
-  montée sans kick, extraits sans aucune caisse claire.
+  montée sans kick, extraits sans aucune caisse claire ; charlestons aux instants exacts (`.charlestons`,
+  0.8.0).
+- **Charleston** (`kick_bench.py charleston`, 0.8.0) : les charlestons d'ADTOF, en consensus comme les kicks,
+  pour les morceaux préparés avec `--pistes` (`.charlestons` ; `.charlestons_doute` : vus d'une seule
+  écoute, et toutes les cymbales) ; `kick_bench.py charleston-mdb` les tire des annotations de MDB. Les
+  remixages n'en ont pas.
 
 ```
 python scripts/kick_bench.py mdb <MDB Drums> <données>/mdb                               # annotations humaines
@@ -525,7 +659,12 @@ python scripts/kick_packs.py ranger <packs téléchargés> <banques>/packs      
 python scripts/kick_packs.py trier <banques>/packs                                        # écarte les sons qui ne sont pas des coups francs
 python scripts/kick_remix.py <données>/perso <pistes>/perso <banques> <données>/remixpk 1 --packs
 python scripts/kick_remix.py <données>/perso <pistes>/perso <banques> <données>/remixpktest 2 --packs --essai
-cargo run --release --example kick_bench -- <données>/perso [sensibilité] [délai] [-v] [--detail <fichier.tsv>]
+python scripts/kick_bench.py charleston <données>/perso <pistes>/perso                 # charlestons (consensus ADTOF, GPU)
+python scripts/kick_bench.py charleston-mdb <MDB Drums> <données>/mdb
+cargo run --release --example kick_bench -- <données>/perso [sensibilité] [délai] [-v] [--detail <fichier.tsv>] [--gain <dB>]
+cargo run --release --example calme_bench -- <données>/neg <données>/stylesneg [--gain <dB>]   # coups par minute sans batterie
+cargo run --release --example calme_bench -- <données>/perso --calme                      # passages calmes des vrais morceaux
+cargo run --release --example calme_bench -- <données>/perso --charleston [-v]            # charleston de `spectre`
 ```
 
 Un morceau nommé `<style>__<titre>` porte son style : `--detail` (banc Rust comme `kick_modele.py valider`)
@@ -540,6 +679,7 @@ python scripts/kick_modele.py synth <données>/synth 300                # boîte
 cd <données>
 python <dépôt>/scripts/kick_modele.py valider perso varie mdb styles remix@.5 remixv@.5 remixsb@.5 remixvsb@.5 remixst@.5 remixstsb@.5 remixac@.5 neg@.5 stylesneg@.5 --leger mdbaug synth@0.25/0.1 --essai remixtest remixactest neg stylesneg --detail <fichier.tsv>
 python <dépôt>/scripts/kick_modele.py apprendre <dépôt>/src/kick_modele.rs perso varie mdb styles remix@.5 remixv@.5 remixsb@.5 remixvsb@.5 remixst@.5 remixstsb@.5 remixac@.5 neg@.5 stylesneg@.5 --leger mdbaug synth@0.25/0.1
+python <dépôt>/scripts/kick_modele.py apprendre <dépôt>/src/kick_modele.rs perso varie mdb styles neg@.5 stylesneg@.5 --fige <poids 0.7.5>   # charleston seul (0.8.0)
 python <dépôt>/scripts/kick_modele.py detecter <dépôt>/src/kick_modele.rs <morceau.f32>   # doit donner les coups de :
 cargo run --release --example kick_mesures -- <morceau.f32>
 ```
@@ -555,7 +695,11 @@ mémoire vive et 4 Go de mémoire graphique, et ne pas en lancer deux à la fois
 une validation interrompue puis relancée telle quelle reprend au groupe suivant. Les mesures de `kick_modele.py`
 (`levels`, `macro`, `prep`, `candidates`, `features`, `frame_inputs`, `decisions`) sont reproduites à
 l'identique dans `kick.rs` : les changer des deux côtés, puis réapprendre ; `detecter` et `kick_mesures`
-doivent donner les mêmes coups aux mêmes instants (vérifié sur 5 morceaux : aucun écart). Les niveaux par
+doivent donner les mêmes coups aux mêmes instants (vérifié en 0.8.0 sur 6 morceaux : un seul écart, une
+caisse claire annoncée 10 ms plus tard par le script parmi 1 454 coups, un arrondi près du seuil déjà
+présent en 0.7.5). `--fige <poids>` (`apprendre`, `valider`) reprend tels quels le GRU et les détecteurs de
+ces poids et n'apprend que les autres (ainsi le charleston, sans rien changer au kick ni à la caisse
+claire) ; `valider` ne juge alors que les détecteurs appris. Les niveaux par
 bande sont gardés dans `<dossier>/.mesures/` (à effacer si `levels` change). Environnement utilisé :
 Python 3.11, torch 2.6 (CUDA), demucs, adtof-pytorch, scipy, soundfile ; ffmpeg.
 
@@ -570,8 +714,9 @@ synthétiques et `kick_bench`, chiffres ici.
    Pistes : des annotations humaines de jazz (la transcription automatique y est trop incertaine pour servir
    de référence), des frappes très douces et des balais dans les remixages, une cible élargie aux candidats
    voisins d'un vrai coup.
-2. **Toms et charleston** : ADTOF les transcrit aussi (notes 47 et 42) ; un détecteur de plus coûterait
-   trois petits réseaux, le contexte étant déjà calculé.
+2. **Toms** : ADTOF les transcrit aussi (note 47) ; un détecteur de plus coûte trois petits réseaux, le
+   contexte étant déjà calculé (fait pour le charleston en 0.8.0, appris à part avec `--fige`). Reste
+   aussi pour le charleston : la ride et les cymbales (douteuses aujourd'hui), le jazz et le metal.
 3. **Démarrage** : à 90 BPM, le test d'Essaim `tempo_trouve_sur_des_kicks_reguliers` montre que les 2
    premiers kicks d'un flux sont manqués, à cause de la règle « sans kick depuis 4 s, le premier doit être
    franc ». Supprimer la règle ne rapporte presque rien en moyenne (kick +0,003, un faux kick de plus par
