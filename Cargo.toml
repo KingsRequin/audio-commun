@@ -10,13 +10,14 @@ publish = false
 [features]
 default = ["capture", "spectre"]
 # Capture loopback d'une sortie ou de certaines applications (Windows seulement).
-capture = ["dep:wasapi", "dep:windows", "dep:anyhow"]
+capture = ["dep:wasapi", "dep:windows", "dep:anyhow", "dep:log"]
 # Analyse spectrale (FFT) : bandes mel, charleston, tempo, intensité, tonalité, avec le kick et la
 # caisse claire du détecteur appris.
 spectre = ["dep:realfft"]
 
 [dependencies]
-log = "0.4"
+# Journal de la capture (et du garde-fou de `spectre::start`, qui passe par elle).
+log = { version = "0.4", optional = true }
 anyhow = { version = "1", optional = true }
 wasapi = { version = "0.26", optional = true }
 realfft = { version = "3.5", optional = true }
