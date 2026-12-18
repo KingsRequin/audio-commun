@@ -8,6 +8,8 @@ Pour chaque morceau : `<nom>.f32` (mélange complet, mono, f32, 48 kHz), `<nom>.
     python kick_bench.py ref <sortie> <fichier ou dossier>...    n'importe quel morceau (référence ADTOF) ;
                                                                  un `.f32` déjà dans <sortie> y reste
     python kick_bench.py valide <dossier MDB Drums> [--demucs]   ADTOF comparé aux annotations de MDB
+    python kick_bench.py charleston <données> <pistes>          références du charleston (voir plus bas)
+    python kick_bench.py charleston-mdb <dossier MDB Drums> <données>   les mêmes, annotées par MDB
 
 La référence d'un morceau quelconque vient d'ADTOF (transcription de batterie par réseau de neurones,
 entraîné sur des centaines d'heures de vraie musique ; F1 ≈ 0,88 sur MDB Drums), hors temps réel et
@@ -18,6 +20,13 @@ ni non-kick pour l'apprentissage et l'évaluation). Ce n'est pas la vérité, ma
 approximation que tout détecteur causal : `valide` mesure son accord avec les annotations humaines.
 `--pistes <dossier>` (avec `--demucs`) garde les 4 pistes séparées (`<nom>.npy`, int16, 44,1 kHz :
 drums, bass, other, vocals) pour `kick_remix.py`.
+
+`charleston` ajoute à un dossier déjà préparé avec `--pistes` les références du charleston (pour
+`kick_modele.py` et `calme_bench --charleston`) : `<nom>.charlestons` (charleston vu par ADTOF dans la piste
+batterie gardée et dans le mélange `<nom>.f32`) et `<nom>.charlestons_doute` (vu par une seule écoute,
+plus toutes les cymbales : un charleston annoncé sur une cymbale n'est ni juste ni faux). Un morceau
+qui a déjà son `.charlestons` est passé. `charleston-mdb` les tire des annotations humaines de MDB
+Drums (HH sûrs, CY douteux).
 
 Dépendances (environnement à part) : ffmpeg dans le PATH ; numpy, scipy, torch, adtof-pytorch,
 demucs (seulement pour `--demucs`).
@@ -158,6 +167,34 @@ def mdb_tracks(root):
         yield name, mix, notes["KD"], notes["SD"]
 
 
+HIHAT, CYMBALE = 42, 49  # notes d'ADTOF
+
+
+def charleston_refs(donnees, pistes):
+    """Références du charleston des morceaux de `donnees` dont la piste batterie est dans `pistes`."""
+    for f32 in sorted(donnees.glob("*.f32")):
+        out, npy = f32.with_suffix(".charlestons"), pistes / f"{f32.stem}.npy"
+        if out.exists() or not npy.exists():
+            continue
+        mix = adtof_notes(np.fromfile(f32, dtype="<f4"), SR)
+        drums = adtof_notes(np.load(npy)[0].astype(np.float32) / 32767, 44100)
+        sur, doute = consensus(drums.get(HIHAT, []), mix.get(HIHAT, []))
+        doute = np.sort(np.concatenate([doute, drums.get(CYMBALE, []), mix.get(CYMBALE, [])]))
+        save_kicks(doute, f32.with_suffix(".charlestons_doute"))
+        save_kicks(sur, out)  # en dernier : il marque le morceau fait
+        print(f"{f32.stem} : {len(sur)} charlestons, {len(doute)} douteux", flush=True)
+
+
+def charleston_mdb(root, donnees):
+    for mix in sorted((root / "audio" / "full_mix").glob("*_MIX.wav")):
+        name = mix.stem.removesuffix("_MIX")
+        lines = [l.split() for l in (root / "annotations" / "class" / f"{name}_class.txt").read_text().splitlines()]
+        notes = {c: sorted({float(l[0]) for l in lines if l[1:] == [c]}) for c in ("HH", "CY")}
+        save_kicks(notes["CY"], donnees / f"{name}.charlestons_doute")
+        save_kicks(notes["HH"], donnees / f"{name}.charlestons")
+        print(f"{name} : {len(notes['HH'])} charlestons, {len(notes['CY'])} cymbales", flush=True)
+
+
 def safe_name(p):
     keep = "".join(c if c.isalnum() or c in " -_()" else "_" for c in p.stem)
     return " ".join(keep.split())[:80]
@@ -184,6 +221,10 @@ def main():
             save_kicks(kicks, out / f"{name}.kicks")
             save_kicks(snares, out / f"{name}.caisses")
             print(f"{name} : {len(kicks)} kicks", flush=True)
+    elif mode == "charleston":
+        charleston_refs(pathlib.Path(args[1]), pathlib.Path(args[2]))
+    elif mode == "charleston-mdb":
+        charleston_mdb(pathlib.Path(args[1]), pathlib.Path(args[2]))
     elif mode == "valide":
         tot = [0, 0, 0]
         for name, mix, ref, _ in mdb_tracks(pathlib.Path(args[1])):
